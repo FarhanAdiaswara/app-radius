@@ -1,0 +1,711 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# RadiusOps (app-radius) — Auto Installer Panel + FreeRADIUS 3
+# Support: Ubuntu Server (20.04 / 22.04 / 24.04+) & Debian (11 / 12 / 13+)
+# Repo   : https://github.com/FarhanAdiaswara/app-radius
+# ==============================================================================
+
+set -euo pipefail
+
+REPO_URL="${REPO_URL:-https://github.com/FarhanAdiaswara/app-radius.git}"
+REPO_BRANCH="${REPO_BRANCH:-main}"
+CRED_FILE="/root/.app-radius-credentials.txt"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+log_info()    { echo -e "${CYAN}[INFO]${NC} $*"; }
+log_ok()      { echo -e "${GREEN}[OK]${NC} $*"; }
+log_warn()    { echo -e "${YELLOW}[WARN]${NC} $*"; }
+log_err()     { echo -e "${RED}[ERROR]${NC} $*" >&2; }
+log_section() { echo -e "\n${BOLD}${CYAN}==> $*${NC}"; }
+
+die() {
+    log_err "$*"
+    exit 1
+}
+
+gen_secret() {
+    local len="${1:-24}"
+    openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c "$len"
+}
+
+prompt_tty() {
+    local prompt_text="$1"
+    local default_val="${2:-}"
+    local result=""
+
+    if [[ -n "$default_val" ]]; then
+        read -rp "${prompt_text} [${default_val}]: " result </dev/tty
+        echo "${result:-$default_val}"
+    else
+        read -rp "${prompt_text}: " result </dev/tty
+        echo "$result"
+    fi
+}
+
+prompt_secret_tty() {
+    local prompt_text="$1"
+    local result=""
+    read -srp "${prompt_text}: " result </dev/tty
+    echo "" >/dev/tty
+    echo "$result"
+}
+
+# ==============================================================================
+# 1. Pre-flight Checks (Root & OS Detection)
+# ==============================================================================
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+    die "Script ini harus dijalankan sebagai root. Gunakan: sudo bash install.sh"
+fi
+
+if [[ ! -r /dev/tty ]]; then
+    die "Terminal interaktif (/dev/tty) tidak tersedia untuk membuat akun admin."
+fi
+
+if [[ ! -f /etc/os-release ]]; then
+    die "File /etc/os-release tidak ditemukan. OS tidak didukung."
+fi
+
+# shellcheck disable=SC1091
+source /etc/os-release
+
+OS_ID="${ID,,}"
+OS_CODENAME="${VERSION_CODENAME:-}"
+OS_VERSION="${VERSION_ID:-}"
+OS_PRETTY="${PRETTY_NAME:-$OS_ID $OS_VERSION}"
+
+if [[ "$OS_ID" != "ubuntu" && "$OS_ID" != "debian" ]]; then
+    die "OS terdeteksi: ${OS_PRETTY}. Script ini hanya mendukung Ubuntu Server dan Debian."
+fi
+
+clear >/dev/tty 2>/dev/null || true
+echo -e "${BOLD}${CYAN}"
+echo "======================================================================"
+echo "        RadiusOps (app-radius) — Auto Installer Panel & FreeRADIUS    "
+echo "======================================================================"
+echo -e "${NC}"
+log_info "Sistem terdeteksi : ${BOLD}${OS_PRETTY}${NC} (${OS_ID} / ${OS_CODENAME:-unknown})"
+
+# Detect primary IPv4
+SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+SERVER_IP="${SERVER_IP:-127.0.0.1}"
+
+# ==============================================================================
+# 2. Interactive Configuration & Admin Account Setup
+# ==============================================================================
+log_section "1/9 Konfigurasi Server & Akun Administrator"
+
+INSTALL_DIR="$(prompt_tty "Direktori instalasi panel" "/var/www/app-radius")"
+SERVER_HOST="$(prompt_tty "Domain atau IP server untuk akses browser" "$SERVER_IP")"
+HTTP_PORT="$(prompt_tty "Port HTTP Nginx" "80")"
+APP_TIMEZONE="$(prompt_tty "Timezone aplikasi" "Asia/Jakarta")"
+
+while ! [[ "$HTTP_PORT" =~ ^[0-9]+$ ]] || (( HTTP_PORT < 1 || HTTP_PORT > 65535 )); do
+    log_warn "Port harus berupa angka 1–65535."
+    HTTP_PORT="$(prompt_tty "Port HTTP Nginx" "80")"
+done
+
+if [[ "$HTTP_PORT" == "80" ]]; then
+    APP_URL="http://${SERVER_HOST}"
+else
+    APP_URL="http://${SERVER_HOST}:${HTTP_PORT}"
+fi
+
+echo ""
+echo -e "${BOLD}Buat Akun Administrator (digunakan untuk login pertama kali di browser):${NC}"
+
+ADMIN_NAME="$(prompt_tty "  Nama Lengkap" "Administrator")"
+while [[ -z "${ADMIN_NAME// }" ]]; do
+    log_warn "Nama lengkap tidak boleh kosong."
+    ADMIN_NAME="$(prompt_tty "  Nama Lengkap" "Administrator")"
+done
+
+ADMIN_USER=""
+while true; do
+    ADMIN_USER="$(prompt_tty "  Username Login (huruf/angka/._-)" "admin")"
+    if [[ "$ADMIN_USER" =~ ^[A-Za-z0-9._-]{3,50}$ ]]; then
+        break
+    fi
+    log_warn "Username harus 3–50 karakter (huruf, angka, titik, underscore, atau strip)."
+done
+
+ADMIN_EMAIL=""
+while true; do
+    ADMIN_EMAIL="$(prompt_tty "  Email Admin" "${ADMIN_USER}@radius.local")"
+    if [[ "$ADMIN_EMAIL" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]]; then
+        break
+    fi
+    log_warn "Format email tidak valid."
+done
+
+ADMIN_PASS=""
+while true; do
+    PASS1="$(prompt_secret_tty "  Password Admin (min. 8 karakter)")"
+    if (( ${#PASS1} < 8 )); then
+        log_warn "Password minimal 8 karakter."
+        continue
+    fi
+    PASS2="$(prompt_secret_tty "  Konfirmasi Password Admin")"
+    if [[ "$PASS1" != "$PASS2" ]]; then
+        log_warn "Konfirmasi password tidak cocok. Silakan ulangi."
+        continue
+    fi
+    ADMIN_PASS="$PASS1"
+    break
+done
+
+# Database credentials (auto-generated strong random passwords)
+APP_DB_NAME="radius_app"
+APP_DB_USER="radius_app"
+APP_DB_PASS="$(gen_secret 24)"
+
+RAD_DB_NAME="radius"
+RAD_DB_USER="radius"
+RAD_DB_PASS="$(gen_secret 24)"
+
+REVERB_APP_ID="radiusops-$(gen_secret 6)"
+REVERB_APP_KEY="$(gen_secret 20)"
+REVERB_APP_SECRET="$(gen_secret 32)"
+
+echo ""
+echo -e "${BOLD}Ringkasan Instalasi:${NC}"
+echo "  OS              : ${OS_PRETTY}"
+echo "  Direktori       : ${INSTALL_DIR}"
+echo "  Panel URL       : ${APP_URL}"
+echo "  Timezone        : ${APP_TIMEZONE}"
+echo "  Admin Username  : ${ADMIN_USER}"
+echo "  Admin Email     : ${ADMIN_EMAIL}"
+echo "  DB Panel        : ${APP_DB_NAME} (user: ${APP_DB_USER})"
+echo "  DB FreeRADIUS   : ${RAD_DB_NAME} (user: ${RAD_DB_USER})"
+echo ""
+CONFIRM="$(prompt_tty "Lanjutkan instalasi sekarang? (y/n)" "y")"
+if [[ "${CONFIRM,,}" != "y" && "${CONFIRM,,}" != "yes" ]]; then
+    log_warn "Instalasi dibatalkan oleh pengguna."
+    exit 0
+fi
+
+# ==============================================================================
+# 3. Install Base Packages, PHP 8.3, Node.js 22, Composer, Nginx, MariaDB, FreeRADIUS
+# ==============================================================================
+log_section "2/9 Memperbarui Repository & Paket Dasar"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y
+apt-get install -y \
+    curl wget git unzip ca-certificates gnupg lsb-release \
+    apt-transport-https openssl python3 cron
+
+if [[ -z "$OS_CODENAME" ]]; then
+    OS_CODENAME="$(lsb_release -sc)"
+fi
+
+log_section "3/9 Memasang PHP 8.3 (${OS_ID^} ${OS_CODENAME})"
+if [[ "$OS_ID" == "ubuntu" ]]; then
+    apt-get install -y software-properties-common
+    if ! apt-cache show php8.3-fpm >/dev/null 2>&1; then
+        add-apt-repository -y ppa:ondrej/php
+        apt-get update -y
+    fi
+elif [[ "$OS_ID" == "debian" ]]; then
+    if ! apt-cache show php8.3-fpm >/dev/null 2>&1; then
+        mkdir -p /etc/apt/keyrings
+        curl -fsSL https://packages.sury.org/php/apt.gpg -o /etc/apt/keyrings/sury-php.gpg
+        chmod 644 /etc/apt/keyrings/sury-php.gpg
+        echo "deb [signed-by=/etc/apt/keyrings/sury-php.gpg] https://packages.sury.org/php/ ${OS_CODENAME} main" \
+            > /etc/apt/sources.list.d/sury-php.list
+        apt-get update -y
+    fi
+fi
+
+apt-get install -y \
+    php8.3-fpm php8.3-cli php8.3-common php8.3-mysql \
+    php8.3-xml php8.3-curl php8.3-mbstring php8.3-zip \
+    php8.3-bcmath php8.3-intl php8.3-gd php8.3-sockets php8.3-sqlite3
+
+if command -v update-alternatives >/dev/null 2>&1 && [[ -x /usr/bin/php8.3 ]]; then
+    update-alternatives --set php /usr/bin/php8.3 >/dev/null 2>&1 || true
+fi
+log_ok "PHP $(php -r 'echo PHP_VERSION;') terpasang."
+
+log_section "4/9 Memasang Node.js 22, Composer, Nginx, MariaDB & FreeRADIUS"
+NEED_NODE=true
+if command -v node >/dev/null 2>&1; then
+    NODE_MAJOR="$(node -v | sed -E 's/^v([0-9]+).*/\1/')"
+    if (( NODE_MAJOR >= 20 )); then
+        NEED_NODE=false
+        log_ok "Node.js $(node -v) sudah terpasang."
+    fi
+fi
+if [[ "$NEED_NODE" == true ]]; then
+    curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+    apt-get install -y nodejs
+    log_ok "Node.js $(node -v) terpasang."
+fi
+
+if ! command -v composer >/dev/null 2>&1; then
+    EXPECTED_CHECKSUM="$(curl -fsSL https://composer.github.io/installer.sig)"
+    php -r "copy('https://getcomposer.org/installer', '/tmp/composer-setup.php');"
+    ACTUAL_CHECKSUM="$(php -r "echo hash_file('sha384', '/tmp/composer-setup.php');")"
+    if [[ "$EXPECTED_CHECKSUM" != "$ACTUAL_CHECKSUM" ]]; then
+        rm -f /tmp/composer-setup.php
+        die "Checksum Composer installer tidak cocok!"
+    fi
+    php /tmp/composer-setup.php --install-dir=/usr/local/bin --filename=composer --quiet
+    rm -f /tmp/composer-setup.php
+fi
+log_ok "Composer $(composer --version --no-ansi | awk '{print $3}') siap."
+
+apt-get install -y \
+    nginx mariadb-server mariadb-client \
+    freeradius freeradius-mysql freeradius-utils
+
+systemctl enable --now mariadb
+systemctl enable --now php8.3-fpm
+
+# ==============================================================================
+# 4. Configure MariaDB Databases & FreeRADIUS Schema
+# ==============================================================================
+log_section "5/9 Konfigurasi Database MariaDB (Panel & FreeRADIUS)"
+
+mysql <<SQL
+CREATE DATABASE IF NOT EXISTS \`${APP_DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS \`${RAD_DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE USER IF NOT EXISTS '${APP_DB_USER}'@'127.0.0.1' IDENTIFIED BY '${APP_DB_PASS}';
+CREATE USER IF NOT EXISTS '${APP_DB_USER}'@'localhost' IDENTIFIED BY '${APP_DB_PASS}';
+ALTER USER '${APP_DB_USER}'@'127.0.0.1' IDENTIFIED BY '${APP_DB_PASS}';
+ALTER USER '${APP_DB_USER}'@'localhost' IDENTIFIED BY '${APP_DB_PASS}';
+GRANT ALL PRIVILEGES ON \`${APP_DB_NAME}\`.* TO '${APP_DB_USER}'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON \`${APP_DB_NAME}\`.* TO '${APP_DB_USER}'@'localhost';
+
+CREATE USER IF NOT EXISTS '${RAD_DB_USER}'@'127.0.0.1' IDENTIFIED BY '${RAD_DB_PASS}';
+CREATE USER IF NOT EXISTS '${RAD_DB_USER}'@'localhost' IDENTIFIED BY '${RAD_DB_PASS}';
+ALTER USER '${RAD_DB_USER}'@'127.0.0.1' IDENTIFIED BY '${RAD_DB_PASS}';
+ALTER USER '${RAD_DB_USER}'@'localhost' IDENTIFIED BY '${RAD_DB_PASS}';
+GRANT ALL PRIVILEGES ON \`${RAD_DB_NAME}\`.* TO '${RAD_DB_USER}'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON \`${RAD_DB_NAME}\`.* TO '${RAD_DB_USER}'@'localhost';
+
+FLUSH PRIVILEGES;
+SQL
+
+# Detect FreeRADIUS config directory
+if [[ -d /etc/freeradius/3.0 ]]; then
+    FR_DIR="/etc/freeradius/3.0"
+elif [[ -d /etc/freeradius ]]; then
+    FR_DIR="/etc/freeradius"
+else
+    die "Direktori konfigurasi FreeRADIUS tidak ditemukan."
+fi
+
+FR_SCHEMA="${FR_DIR}/mods-config/sql/main/mysql/schema.sql"
+if [[ ! -f "$FR_SCHEMA" ]]; then
+    die "Schema SQL FreeRADIUS tidak ditemukan di ${FR_SCHEMA}."
+fi
+
+HAS_RADCHECK="$(mysql -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${RAD_DB_NAME}' AND table_name='radcheck';")"
+if [[ "$HAS_RADCHECK" == "0" ]]; then
+    mysql "${RAD_DB_NAME}" < "$FR_SCHEMA"
+    log_ok "Schema SQL FreeRADIUS berhasil diimpor ke database '${RAD_DB_NAME}'."
+else
+    log_info "Tabel FreeRADIUS sudah ada di '${RAD_DB_NAME}', skip impor schema."
+fi
+
+# ==============================================================================
+# 5. Configure FreeRADIUS SQL Module, NAS Clients & Sites
+# ==============================================================================
+log_section "6/9 Konfigurasi FreeRADIUS 3 (SQL + Dynamic NAS + Accounting)"
+
+FR_USER="freerad"
+FR_GROUP="freerad"
+if ! id -u "$FR_USER" >/dev/null 2>&1; then
+    FR_USER="root"
+    FR_GROUP="root"
+fi
+
+# Backup original configs once
+for f in "mods-available/sql" "sites-available/default" "sites-available/inner-tunnel"; do
+    if [[ -f "${FR_DIR}/${f}" && ! -f "${FR_DIR}/${f}.bak.orig" ]]; then
+        cp -a "${FR_DIR}/${f}" "${FR_DIR}/${f}.bak.orig"
+    fi
+done
+
+cat > "${FR_DIR}/mods-available/sql" <<EOF
+sql {
+    driver = "rlm_sql_mysql"
+    dialect = "mysql"
+
+    server = "127.0.0.1"
+    port = 3306
+    login = "${RAD_DB_USER}"
+    password = "${RAD_DB_PASS}"
+    radius_db = "${RAD_DB_NAME}"
+
+    acct_table1 = "radacct"
+    acct_table2 = "radacct"
+    postauth_table = "radpostauth"
+    authcheck_table = "radcheck"
+    groupcheck_table = "radgroupcheck"
+    authreply_table = "radreply"
+    groupreply_table = "radgroupreply"
+    usergroup_table = "radusergroup"
+
+    delete_stale_sessions = yes
+
+    pool {
+        start = \${thread[pool].start_servers}
+        min = \${thread[pool].min_spare_servers}
+        max = \${thread[pool].max_servers}
+        spare = \${thread[pool].max_spare_servers}
+        uses = 0
+        retry_delay = 30
+        lifetime = 0
+        idle_timeout = 60
+    }
+
+    read_clients = yes
+    client_table = "nas"
+
+    group_attribute = "SQL-Group"
+
+    \$INCLUDE \${modconfdir}/\${.:name}/main/\${dialect}/queries.conf
+}
+EOF
+
+ln -sf ../mods-available/sql "${FR_DIR}/mods-enabled/sql"
+
+# Enable sql module inside sites-available/default & sites-available/inner-tunnel
+python3 - "${FR_DIR}/sites-available/default" "${FR_DIR}/sites-available/inner-tunnel" <<'PYEOF'
+import re
+import sys
+from pathlib import Path
+
+for path_str in sys.argv[1:]:
+    p = Path(path_str)
+    if not p.exists():
+        continue
+    text = p.read_text(encoding="utf-8")
+    # Convert commented or optional "-sql" lines inside sections to active "sql"
+    updated = re.sub(r'^([ \t]*)#?[ \t]*-sql\b', r'\1sql', text, flags=re.MULTILINE)
+    p.write_text(updated, encoding="utf-8")
+PYEOF
+
+chown -R "${FR_USER}:${FR_GROUP}" "${FR_DIR}/mods-available/sql" "${FR_DIR}/mods-enabled/sql"
+chmod 640 "${FR_DIR}/mods-available/sql"
+
+# Ensure FreeRADIUS can read the SQL module & validate config
+log_info "Memvalidasi konfigurasi FreeRADIUS (freeradius -CX)..."
+if ! freeradius -CX >/tmp/freeradius-check.log 2>&1; then
+    tail -n 40 /tmp/freeradius-check.log >&2
+    die "Validasi konfigurasi FreeRADIUS gagal! Periksa /tmp/freeradius-check.log"
+fi
+rm -f /tmp/freeradius-check.log
+
+systemctl enable freeradius
+systemctl restart freeradius
+log_ok "FreeRADIUS 3 aktif dan terhubung ke MariaDB."
+
+# ==============================================================================
+# 6. Clone & Install Laravel Panel (app-radius)
+# ==============================================================================
+log_section "7/9 Mengunduh & Memasang Panel RadiusOps"
+
+if [[ -d "${INSTALL_DIR}/.git" ]]; then
+    log_info "Repository sudah ada di ${INSTALL_DIR}, memperbarui dari ${REPO_BRANCH}..."
+    git -C "$INSTALL_DIR" fetch origin "$REPO_BRANCH"
+    git -C "$INSTALL_DIR" checkout "$REPO_BRANCH"
+    git -C "$INSTALL_DIR" pull --ff-only origin "$REPO_BRANCH"
+else
+    mkdir -p "$(dirname "$INSTALL_DIR")"
+    if [[ -d "$INSTALL_DIR" && -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]]; then
+        die "Direktori ${INSTALL_DIR} sudah ada dan tidak kosong. Gunakan direktori lain."
+    fi
+    git clone --branch "$REPO_BRANCH" --depth 1 "$REPO_URL" "$INSTALL_DIR"
+fi
+
+cd "$INSTALL_DIR"
+
+cat > "${INSTALL_DIR}/.env" <<EOF
+APP_NAME="RadiusOps"
+APP_ENV=production
+APP_KEY=
+APP_DEBUG=false
+APP_URL=${APP_URL}
+APP_TIMEZONE=${APP_TIMEZONE}
+
+APP_LOCALE=id
+APP_FALLBACK_LOCALE=en
+APP_FAKER_LOCALE=id_ID
+
+APP_MAINTENANCE_DRIVER=file
+BCRYPT_ROUNDS=12
+
+LOG_CHANNEL=stack
+LOG_STACK=single
+LOG_DEPRECATIONS_CHANNEL=null
+LOG_LEVEL=warning
+
+# Primary Application Database
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_DATABASE=${APP_DB_NAME}
+DB_USERNAME=${APP_DB_USER}
+DB_PASSWORD=${APP_DB_PASS}
+
+# Secondary FreeRADIUS Database
+RADIUS_DB_HOST=127.0.0.1
+RADIUS_DB_PORT=3306
+RADIUS_DB_DATABASE=${RAD_DB_NAME}
+RADIUS_DB_USERNAME=${RAD_DB_USER}
+RADIUS_DB_PASSWORD=${RAD_DB_PASS}
+RADIUS_DB_TIMEOUT=4
+
+SESSION_DRIVER=database
+SESSION_LIFETIME=120
+SESSION_ENCRYPT=false
+SESSION_PATH=/
+SESSION_DOMAIN=null
+
+BROADCAST_CONNECTION=reverb
+FILESYSTEM_DISK=local
+QUEUE_CONNECTION=sync
+CACHE_STORE=database
+
+REVERB_SERVER_HOST=127.0.0.1
+REVERB_SERVER_PORT=8080
+REVERB_APP_ID=${REVERB_APP_ID}
+REVERB_APP_KEY=${REVERB_APP_KEY}
+REVERB_APP_SECRET=${REVERB_APP_SECRET}
+REVERB_HOST="127.0.0.1"
+REVERB_PORT=8080
+REVERB_SCHEME=http
+
+VITE_APP_NAME="\${APP_NAME}"
+VITE_REVERB_APP_KEY="\${REVERB_APP_KEY}"
+VITE_REVERB_HOST=""
+VITE_REVERB_PORT=${HTTP_PORT}
+VITE_REVERB_SCHEME=http
+EOF
+
+export COMPOSER_ALLOW_SUPERUSER=1
+composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
+
+php artisan key:generate --force
+php artisan migrate --force
+php artisan storage:link || true
+
+log_info "Membangun aset frontend (Vite + Vue 3)..."
+if [[ -f package-lock.json ]]; then
+    npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+else
+    npm install --no-audit --no-fund
+fi
+npm run build
+
+# Create the Administrator account & seed default voucher templates
+log_info "Membuat akun Administrator..."
+printf '%s\n' "$ADMIN_PASS" | php artisan radius:create-admin \
+    --name="$ADMIN_NAME" \
+    --username="$ADMIN_USER" \
+    --email="$ADMIN_EMAIL" \
+    --password-stdin \
+    --seed-defaults \
+    --no-interaction
+
+php artisan optimize
+
+chown -R www-data:www-data "$INSTALL_DIR"
+chmod -R 775 "${INSTALL_DIR}/storage" "${INSTALL_DIR}/bootstrap/cache"
+chmod 640 "${INSTALL_DIR}/.env"
+
+# ==============================================================================
+# 7. Configure Nginx Virtual Host
+# ==============================================================================
+log_section "8/9 Konfigurasi Nginx, Systemd Realtime Services & Scheduler"
+
+cat > /etc/nginx/sites-available/app-radius.conf <<EOF
+server {
+    listen ${HTTP_PORT};
+    listen [::]:${HTTP_PORT};
+    server_name ${SERVER_HOST} _;
+
+    root ${INSTALL_DIR}/public;
+    index index.php index.html;
+    charset utf-8;
+    client_max_body_size 16M;
+
+    # Laravel Reverb WebSocket Proxy
+    location /app {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$http_host;
+        proxy_set_header Scheme \$scheme;
+        proxy_set_header SERVER_PORT \$server_port;
+        proxy_set_header REMOTE_ADDR \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "Upgrade";
+        proxy_pass http://127.0.0.1:8080;
+    }
+
+    location /apps {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$http_host;
+        proxy_set_header Scheme \$scheme;
+        proxy_set_header SERVER_PORT \$server_port;
+        proxy_set_header REMOTE_ADDR \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "Upgrade";
+        proxy_pass http://127.0.0.1:8080;
+    }
+
+    location / {
+        try_files \$uri \$uri/ /index.php?\$query_string;
+    }
+
+    location = /favicon.ico { access_log off; log_not_found off; }
+    location = /robots.txt  { access_log off; log_not_found off; }
+
+    error_page 404 /index.php;
+
+    location ~ \.php\$ {
+        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
+        include fastcgi_params;
+        fastcgi_hide_header X-Powered-By;
+    }
+
+    location ~ /\.(?!well-known).* {
+        deny all;
+    }
+}
+EOF
+
+if [[ "$HTTP_PORT" == "80" && -L /etc/nginx/sites-enabled/default ]]; then
+    rm -f /etc/nginx/sites-enabled/default
+fi
+ln -sf /etc/nginx/sites-available/app-radius.conf /etc/nginx/sites-enabled/app-radius.conf
+
+nginx -t
+systemctl enable nginx
+systemctl restart php8.3-fpm nginx
+
+# Systemd service: Laravel Reverb (Realtime WebSocket)
+cat > /etc/systemd/system/radius-reverb.service <<EOF
+[Unit]
+Description=RadiusOps Laravel Reverb WebSocket Server
+After=network.target mariadb.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=${INSTALL_DIR}
+ExecStart=/usr/bin/php8.3 ${INSTALL_DIR}/artisan reverb:start --host=127.0.0.1 --port=8080
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Systemd service: FreeRADIUS Session Watcher
+cat > /etc/systemd/system/radius-watcher.service <<EOF
+[Unit]
+Description=RadiusOps FreeRADIUS Session Watcher
+After=network.target mariadb.service freeradius.service radius-reverb.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=${INSTALL_DIR}
+ExecStart=/usr/bin/php8.3 ${INSTALL_DIR}/artisan radius:watch-sessions --interval=2
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now radius-reverb.service radius-watcher.service
+
+# Laravel Scheduler Cron
+cat > /etc/cron.d/app-radius <<EOF
+* * * * * www-data cd ${INSTALL_DIR} && /usr/bin/php8.3 artisan schedule:run >> /dev/null 2>&1
+EOF
+chmod 644 /etc/cron.d/app-radius
+
+# ==============================================================================
+# 8. Firewall (UFW) & Save Credentials Summary
+# ==============================================================================
+log_section "9/9 Finalisasi Firewall & Penyimpanan Info Instalasi"
+
+if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
+    ufw allow "${HTTP_PORT}/tcp" comment "RadiusOps HTTP" >/dev/null 2>&1 || true
+    ufw allow 443/tcp comment "RadiusOps HTTPS" >/dev/null 2>&1 || true
+    ufw allow 1812/udp comment "FreeRADIUS Auth" >/dev/null 2>&1 || true
+    ufw allow 1813/udp comment "FreeRADIUS Acct" >/dev/null 2>&1 || true
+    ufw allow 3799/udp comment "FreeRADIUS CoA/DM" >/dev/null 2>&1 || true
+    log_ok "Rule firewall UFW (HTTP ${HTTP_PORT}/tcp, RADIUS 1812/1813/3799 udp) ditambahkan."
+fi
+
+umask 077
+cat > "$CRED_FILE" <<EOF
+======================================================================
+RadiusOps (app-radius) — Informasi Instalasi
+Tanggal: $(date '+%Y-%m-%d %H:%M:%S %Z')
+======================================================================
+Panel URL       : ${APP_URL}/login
+Install Dir     : ${INSTALL_DIR}
+
+[Akun Administrator]
+Nama            : ${ADMIN_NAME}
+Username        : ${ADMIN_USER}
+Email           : ${ADMIN_EMAIL}
+
+[Database Panel (MariaDB)]
+Database        : ${APP_DB_NAME}
+Username        : ${APP_DB_USER}
+Password        : ${APP_DB_PASS}
+
+[Database FreeRADIUS (MariaDB)]
+Database        : ${RAD_DB_NAME}
+Username        : ${RAD_DB_USER}
+Password        : ${RAD_DB_PASS}
+
+[Port FreeRADIUS]
+Auth            : 1812/udp
+Accounting      : 1813/udp
+CoA / Disconnect: 3799/udp
+======================================================================
+EOF
+chmod 600 "$CRED_FILE"
+
+echo ""
+echo -e "${BOLD}${GREEN}======================================================================${NC}"
+echo -e "${BOLD}${GREEN}   INSTALASI RADIUSOPS & FREERADIUS BERHASIL SELESAI!                 ${NC}"
+echo -e "${BOLD}${GREEN}======================================================================${NC}"
+echo ""
+echo -e "  ${BOLD}Panel Login URL${NC} : ${CYAN}${APP_URL}/login${NC}"
+echo -e "  ${BOLD}Username${NC}        : ${GREEN}${ADMIN_USER}${NC}"
+echo -e "  ${BOLD}Email${NC}           : ${GREEN}${ADMIN_EMAIL}${NC}"
+echo -e "  ${BOLD}Password${NC}        : (sesuai yang Anda masukkan tadi)"
+echo ""
+echo -e "  ${BOLD}FreeRADIUS Ports${NC}: 1812/udp (Auth), 1813/udp (Acct), 3799/udp (CoA)"
+echo -e "  ${BOLD}File Kredensial${NC} : ${YELLOW}${CRED_FILE}${NC} (chmod 600)"
+echo ""
+echo -e "  ${BOLD}Cek Status Service:${NC}"
+echo "    systemctl status freeradius nginx php8.3-fpm mariadb radius-reverb radius-watcher"
+echo ""
+echo -e "  ${BOLD}Tambah Akun Admin Lain (kapan saja):${NC}"
+echo "    cd ${INSTALL_DIR} && sudo -u www-data php artisan radius:create-admin"
+echo ""
+echo -e "${GREEN}Silakan buka ${APP_URL}/login di browser Anda untuk langsung masuk!${NC}"
+echo ""

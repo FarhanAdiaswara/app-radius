@@ -30,7 +30,7 @@ Panel manajemen **FreeRADIUS 3** & **MikroTik (Hotspot + PPPoE)** berbasis **Lar
 
 Script `install.sh` otomatis mendeteksi **Ubuntu Server (20.04 / 22.04 / 24.04+)** maupun **Debian (11 / 12 / 13+)** dan memasang seluruh stack:
 
-- **Nginx** + **PHP 8.3 FPM** (beserta seluruh ekstensi yang dibutuhkan)
+- **Caddy Web Server** (dukungan Auto HTTPS Let's Encrypt untuk domain publik, HTTP/3, zstd/gzip, serta reverse proxy WebSocket `/app`) + **PHP 8.3 FPM** (beserta seluruh ekstensi yang dibutuhkan)
 - **MariaDB** (database panel `radius_app` & database FreeRADIUS `radius` + password acak otomatis)
 - **FreeRADIUS 3** (modul SQL MySQL, `read_clients = yes` dari tabel `nas`, validasi `freeradius -CX`)
 - **Node.js 22 LTS** & **Composer** (otomatis build aset Vite Vue 3)
@@ -70,7 +70,7 @@ sudo -u www-data php artisan radius:create-admin
 ### Mengecek Status Layanan
 
 ```bash
-systemctl status freeradius nginx php8.3-fpm mariadb radius-reverb radius-watcher
+systemctl status freeradius caddy php8.3-fpm mariadb radius-reverb radius-watcher
 ```
 
 ### Reload FreeRADIUS Setelah Menambah Router / NAS Baru
@@ -99,7 +99,7 @@ sudo systemctl restart php8.3-fpm radius-reverb radius-watcher
 
 | Port | Protokol | Fungsi |
 | :--- | :--- | :--- |
-| `80` / `443` | TCP | Web Panel RadiusOps (Nginx + WebSocket proxy `/app`) |
+| `80` / `443` | TCP / UDP | Web Panel RadiusOps (Caddy HTTP/HTTPS/HTTP3 + WebSocket proxy `/app`) |
 | `1812` | UDP | FreeRADIUS Authentication |
 | `1813` | UDP | FreeRADIUS Accounting |
 | `3799` | UDP | FreeRADIUS CoA / Disconnect-Message (DM) |

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# RadiusOps (app-radius) — Auto Installer Panel + FreeRADIUS 3
+# RadiusOps (app-radius) — Auto Installer Panel + Caddy + FreeRADIUS 3
 # Support: Ubuntu Server (20.04 / 22.04 / 24.04+) & Debian (11 / 12 / 13+)
 # Repo   : https://github.com/FarhanAdiaswara/app-radius
 # ==============================================================================
@@ -33,6 +33,18 @@ die() {
 gen_secret() {
     local len="${1:-24}"
     openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c "$len"
+}
+
+is_ip_or_local_host() {
+    local h="$1"
+    # IPv4, IPv6, localhost, or private/local TLDs
+    if [[ "$h" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ "$h" == *:* ]] || [[ "$h" == "localhost" ]]; then
+        return 0
+    fi
+    if [[ "$h" != *.* ]] || [[ "$h" =~ \.(local|lan|internal|home|test|localhost)$ ]]; then
+        return 0
+    fi
+    return 1
 }
 
 prompt_tty() {
@@ -87,7 +99,7 @@ fi
 clear >/dev/tty 2>/dev/null || true
 echo -e "${BOLD}${CYAN}"
 echo "======================================================================"
-echo "        RadiusOps (app-radius) — Auto Installer Panel & FreeRADIUS    "
+echo "     RadiusOps (app-radius) — Auto Installer Caddy & FreeRADIUS 3     "
 echo "======================================================================"
 echo -e "${NC}"
 log_info "Sistem terdeteksi : ${BOLD}${OS_PRETTY}${NC} (${OS_ID} / ${OS_CODENAME:-unknown})"
@@ -99,23 +111,43 @@ SERVER_IP="${SERVER_IP:-127.0.0.1}"
 # ==============================================================================
 # 2. Interactive Configuration & Admin Account Setup
 # ==============================================================================
-log_section "1/9 Konfigurasi Server & Akun Administrator"
+log_section "1/9 Konfigurasi Server, Caddy & Akun Administrator"
 
 INSTALL_DIR="$(prompt_tty "Direktori instalasi panel" "/var/www/app-radius")"
 SERVER_HOST="$(prompt_tty "Domain atau IP server untuk akses browser" "$SERVER_IP")"
-HTTP_PORT="$(prompt_tty "Port HTTP Nginx" "80")"
-APP_TIMEZONE="$(prompt_tty "Timezone aplikasi" "Asia/Jakarta")"
 
-while ! [[ "$HTTP_PORT" =~ ^[0-9]+$ ]] || (( HTTP_PORT < 1 || HTTP_PORT > 65535 )); do
-    log_warn "Port harus berupa angka 1–65535."
-    HTTP_PORT="$(prompt_tty "Port HTTP Nginx" "80")"
-done
-
-if [[ "$HTTP_PORT" == "80" ]]; then
-    APP_URL="http://${SERVER_HOST}"
-else
-    APP_URL="http://${SERVER_HOST}:${HTTP_PORT}"
+ENABLE_HTTPS="n"
+HTTP_PORT="80"
+if ! is_ip_or_local_host "$SERVER_HOST"; then
+    HTTPS_ANS="$(prompt_tty "Aktifkan Auto HTTPS Let's Encrypt via Caddy? (y/n)" "y")"
+    if [[ "${HTTPS_ANS,,}" == "y" || "${HTTPS_ANS,,}" == "yes" ]]; then
+        ENABLE_HTTPS="y"
+    fi
 fi
+
+if [[ "$ENABLE_HTTPS" == "y" ]]; then
+    CADDY_SITE_ADDR="${SERVER_HOST}"
+    APP_URL="https://${SERVER_HOST}"
+    REVERB_CLIENT_PORT="443"
+    REVERB_CLIENT_SCHEME="https"
+else
+    HTTP_PORT="$(prompt_tty "Port HTTP Caddy" "80")"
+    while ! [[ "$HTTP_PORT" =~ ^[0-9]+$ ]] || (( HTTP_PORT < 1 || HTTP_PORT > 65535 )); do
+        log_warn "Port harus berupa angka 1–65535."
+        HTTP_PORT="$(prompt_tty "Port HTTP Caddy" "80")"
+    done
+
+    CADDY_SITE_ADDR=":${HTTP_PORT}"
+    if [[ "$HTTP_PORT" == "80" ]]; then
+        APP_URL="http://${SERVER_HOST}"
+    else
+        APP_URL="http://${SERVER_HOST}:${HTTP_PORT}"
+    fi
+    REVERB_CLIENT_PORT="${HTTP_PORT}"
+    REVERB_CLIENT_SCHEME="http"
+fi
+
+APP_TIMEZONE="$(prompt_tty "Timezone aplikasi" "Asia/Jakarta")"
 
 echo ""
 echo -e "${BOLD}Buat Akun Administrator (digunakan untuk login pertama kali di browser):${NC}"
@@ -176,6 +208,8 @@ REVERB_APP_SECRET="$(gen_secret 32)"
 echo ""
 echo -e "${BOLD}Ringkasan Instalasi:${NC}"
 echo "  OS              : ${OS_PRETTY}"
+echo "  Web Server      : Caddy (${CADDY_SITE_ADDR})"
+echo "  Auto HTTPS      : $( [[ "$ENABLE_HTTPS" == "y" ]] && echo "Aktif (Let's Encrypt)" || echo "Nonaktif (HTTP)" )"
 echo "  Direktori       : ${INSTALL_DIR}"
 echo "  Panel URL       : ${APP_URL}"
 echo "  Timezone        : ${APP_TIMEZONE}"
@@ -191,14 +225,15 @@ if [[ "${CONFIRM,,}" != "y" && "${CONFIRM,,}" != "yes" ]]; then
 fi
 
 # ==============================================================================
-# 3. Install Base Packages, PHP 8.3, Node.js 22, Composer, Nginx, MariaDB, FreeRADIUS
+# 3. Install Base Packages, PHP 8.3, Node.js 22, Composer, Caddy, MariaDB, FreeRADIUS
 # ==============================================================================
 log_section "2/9 Memperbarui Repository & Paket Dasar"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y \
     curl wget git unzip ca-certificates gnupg lsb-release \
-    apt-transport-https openssl python3 cron
+    apt-transport-https debian-keyring debian-archive-keyring \
+    openssl python3 cron
 
 if [[ -z "$OS_CODENAME" ]]; then
     OS_CODENAME="$(lsb_release -sc)"
@@ -232,7 +267,7 @@ if command -v update-alternatives >/dev/null 2>&1 && [[ -x /usr/bin/php8.3 ]]; t
 fi
 log_ok "PHP $(php -r 'echo PHP_VERSION;') terpasang."
 
-log_section "4/9 Memasang Node.js 22, Composer, Nginx, MariaDB & FreeRADIUS"
+log_section "4/9 Memasang Node.js 22, Composer, Caddy, MariaDB & FreeRADIUS"
 NEED_NODE=true
 if command -v node >/dev/null 2>&1; then
     NODE_MAJOR="$(node -v | sed -E 's/^v([0-9]+).*/\1/')"
@@ -260,9 +295,31 @@ if ! command -v composer >/dev/null 2>&1; then
 fi
 log_ok "Composer $(composer --version --no-ansi | awk '{print $3}') siap."
 
+# Install Caddy from official repository (supports Ubuntu & Debian)
+if ! command -v caddy >/dev/null 2>&1; then
+    mkdir -p /usr/share/keyrings
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+        | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+        > /etc/apt/sources.list.d/caddy-stable.list
+    chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
+    apt-get update -y
+fi
+
 apt-get install -y \
-    nginx mariadb-server mariadb-client \
+    caddy mariadb-server mariadb-client \
     freeradius freeradius-mysql freeradius-utils
+
+log_ok "Caddy $(caddy version | awk '{print $1}') terpasang."
+
+# Stop conflicting web servers if pre-installed on VPS image
+for svc in apache2 nginx; do
+    if systemctl is-active --quiet "$svc" 2>/dev/null; then
+        log_warn "Menghentikan web server bawaan (${svc}) agar port tidak bentrok dengan Caddy..."
+        systemctl stop "$svc" || true
+        systemctl disable "$svc" || true
+    fi
+done
 
 systemctl enable --now mariadb
 systemctl enable --now php8.3-fpm
@@ -389,7 +446,6 @@ for path_str in sys.argv[1:]:
     if not p.exists():
         continue
     text = p.read_text(encoding="utf-8")
-    # Convert commented or optional "-sql" lines inside sections to active "sql"
     updated = re.sub(r'^([ \t]*)#?[ \t]*-sql\b', r'\1sql', text, flags=re.MULTILINE)
     p.write_text(updated, encoding="utf-8")
 PYEOF
@@ -397,7 +453,6 @@ PYEOF
 chown -R "${FR_USER}:${FR_GROUP}" "${FR_DIR}/mods-available/sql" "${FR_DIR}/mods-enabled/sql"
 chmod 640 "${FR_DIR}/mods-available/sql"
 
-# Ensure FreeRADIUS can read the SQL module & validate config
 log_info "Memvalidasi konfigurasi FreeRADIUS (freeradius -CX)..."
 if ! freeradius -CX >/tmp/freeradius-check.log 2>&1; then
     tail -n 40 /tmp/freeradius-check.log >&2
@@ -428,6 +483,11 @@ else
 fi
 
 cd "$INSTALL_DIR"
+
+SESSION_SECURE="false"
+if [[ "$ENABLE_HTTPS" == "y" ]]; then
+    SESSION_SECURE="true"
+fi
 
 cat > "${INSTALL_DIR}/.env" <<EOF
 APP_NAME="RadiusOps"
@@ -470,6 +530,7 @@ SESSION_LIFETIME=120
 SESSION_ENCRYPT=false
 SESSION_PATH=/
 SESSION_DOMAIN=null
+SESSION_SECURE_COOKIE=${SESSION_SECURE}
 
 BROADCAST_CONNECTION=reverb
 FILESYSTEM_DISK=local
@@ -488,8 +549,8 @@ REVERB_SCHEME=http
 VITE_APP_NAME="\${APP_NAME}"
 VITE_REVERB_APP_KEY="\${REVERB_APP_KEY}"
 VITE_REVERB_HOST=""
-VITE_REVERB_PORT=${HTTP_PORT}
-VITE_REVERB_SCHEME=http
+VITE_REVERB_PORT=${REVERB_CLIENT_PORT}
+VITE_REVERB_SCHEME=${REVERB_CLIENT_SCHEME}
 EOF
 
 export COMPOSER_ALLOW_SUPERUSER=1
@@ -521,79 +582,60 @@ php artisan optimize
 
 chown -R www-data:www-data "$INSTALL_DIR"
 chmod -R 775 "${INSTALL_DIR}/storage" "${INSTALL_DIR}/bootstrap/cache"
+chmod -R g+rX "${INSTALL_DIR}/public"
 chmod 640 "${INSTALL_DIR}/.env"
 
 # ==============================================================================
-# 7. Configure Nginx Virtual Host
+# 7. Configure Caddy Web Server, Systemd Services & Scheduler
 # ==============================================================================
-log_section "8/9 Konfigurasi Nginx, Systemd Realtime Services & Scheduler"
+log_section "8/9 Konfigurasi Caddy Web Server, Realtime Services & Scheduler"
 
-cat > /etc/nginx/sites-available/app-radius.conf <<EOF
-server {
-    listen ${HTTP_PORT};
-    listen [::]:${HTTP_PORT};
-    server_name ${SERVER_HOST} _;
+# Allow caddy user to access php8.3-fpm unix socket (/run/php/php8.3-fpm.sock) & static files
+if id -u caddy >/dev/null 2>&1; then
+    usermod -aG www-data caddy
+fi
 
-    root ${INSTALL_DIR}/public;
-    index index.php index.html;
-    charset utf-8;
-    client_max_body_size 16M;
+if [[ -f /etc/caddy/Caddyfile && ! -f /etc/caddy/Caddyfile.bak.orig ]]; then
+    cp -a /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak.orig
+fi
 
-    # Laravel Reverb WebSocket Proxy
-    location /app {
-        proxy_http_version 1.1;
-        proxy_set_header Host \$http_host;
-        proxy_set_header Scheme \$scheme;
-        proxy_set_header SERVER_PORT \$server_port;
-        proxy_set_header REMOTE_ADDR \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "Upgrade";
-        proxy_pass http://127.0.0.1:8080;
+cat > /etc/caddy/Caddyfile <<EOF
+${CADDY_SITE_ADDR} {
+    root * ${INSTALL_DIR}/public
+    encode zstd gzip
+
+    header -X-Powered-By
+    header -Server
+
+    request_body {
+        max_size 16MB
     }
 
-    location /apps {
-        proxy_http_version 1.1;
-        proxy_set_header Host \$http_host;
-        proxy_set_header Scheme \$scheme;
-        proxy_set_header SERVER_PORT \$server_port;
-        proxy_set_header REMOTE_ADDR \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "Upgrade";
-        proxy_pass http://127.0.0.1:8080;
+    # Block hidden files (.env, .git, etc.) except .well-known
+    @forbidden {
+        path /.*
+        not path /.well-known/*
+    }
+    respond @forbidden 404
+
+    # Laravel Reverb WebSocket Proxy (Upgrade/Connection handled automatically by Caddy)
+    @reverb path /app /app/* /apps /apps/*
+    handle @reverb {
+        reverse_proxy 127.0.0.1:8080
     }
 
-    location / {
-        try_files \$uri \$uri/ /index.php?\$query_string;
-    }
-
-    location = /favicon.ico { access_log off; log_not_found off; }
-    location = /robots.txt  { access_log off; log_not_found off; }
-
-    error_page 404 /index.php;
-
-    location ~ \.php\$ {
-        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
-        fastcgi_param SCRIPT_FILENAME \$realpath_root\$fastcgi_script_name;
-        include fastcgi_params;
-        fastcgi_hide_header X-Powered-By;
-    }
-
-    location ~ /\.(?!well-known).* {
-        deny all;
-    }
+    # PHP 8.3 FPM + Static File Server
+    php_fastcgi unix//run/php/php8.3-fpm.sock
+    file_server
 }
 EOF
 
-if [[ "$HTTP_PORT" == "80" && -L /etc/nginx/sites-enabled/default ]]; then
-    rm -f /etc/nginx/sites-enabled/default
-fi
-ln -sf /etc/nginx/sites-available/app-radius.conf /etc/nginx/sites-enabled/app-radius.conf
+caddy fmt --overwrite /etc/caddy/Caddyfile >/dev/null 2>&1 || true
+caddy validate --config /etc/caddy/Caddyfile
 
-nginx -t
-systemctl enable nginx
-systemctl restart php8.3-fpm nginx
+systemctl enable caddy
+systemctl restart php8.3-fpm caddy
+log_ok "Caddy aktif dan melayani ${APP_URL}."
 
 # Systemd service: Laravel Reverb (Realtime WebSocket)
 cat > /etc/systemd/system/radius-reverb.service <<EOF
@@ -648,12 +690,17 @@ chmod 644 /etc/cron.d/app-radius
 log_section "9/9 Finalisasi Firewall & Penyimpanan Info Instalasi"
 
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
-    ufw allow "${HTTP_PORT}/tcp" comment "RadiusOps HTTP" >/dev/null 2>&1 || true
-    ufw allow 443/tcp comment "RadiusOps HTTPS" >/dev/null 2>&1 || true
+    if [[ "$ENABLE_HTTPS" == "y" ]]; then
+        ufw allow 80/tcp comment "RadiusOps Caddy HTTP" >/dev/null 2>&1 || true
+        ufw allow 443/tcp comment "RadiusOps Caddy HTTPS" >/dev/null 2>&1 || true
+        ufw allow 443/udp comment "RadiusOps Caddy HTTP/3" >/dev/null 2>&1 || true
+    else
+        ufw allow "${HTTP_PORT}/tcp" comment "RadiusOps Caddy HTTP" >/dev/null 2>&1 || true
+    fi
     ufw allow 1812/udp comment "FreeRADIUS Auth" >/dev/null 2>&1 || true
     ufw allow 1813/udp comment "FreeRADIUS Acct" >/dev/null 2>&1 || true
     ufw allow 3799/udp comment "FreeRADIUS CoA/DM" >/dev/null 2>&1 || true
-    log_ok "Rule firewall UFW (HTTP ${HTTP_PORT}/tcp, RADIUS 1812/1813/3799 udp) ditambahkan."
+    log_ok "Rule firewall UFW (Caddy + RADIUS 1812/1813/3799 udp) ditambahkan."
 fi
 
 umask 077
@@ -663,6 +710,7 @@ RadiusOps (app-radius) — Informasi Instalasi
 Tanggal: $(date '+%Y-%m-%d %H:%M:%S %Z')
 ======================================================================
 Panel URL       : ${APP_URL}/login
+Web Server      : Caddy (/etc/caddy/Caddyfile)
 Install Dir     : ${INSTALL_DIR}
 
 [Akun Administrator]
@@ -690,7 +738,7 @@ chmod 600 "$CRED_FILE"
 
 echo ""
 echo -e "${BOLD}${GREEN}======================================================================${NC}"
-echo -e "${BOLD}${GREEN}   INSTALASI RADIUSOPS & FREERADIUS BERHASIL SELESAI!                 ${NC}"
+echo -e "${BOLD}${GREEN}   INSTALASI RADIUSOPS (CADDY) & FREERADIUS BERHASIL SELESAI!         ${NC}"
 echo -e "${BOLD}${GREEN}======================================================================${NC}"
 echo ""
 echo -e "  ${BOLD}Panel Login URL${NC} : ${CYAN}${APP_URL}/login${NC}"
@@ -698,11 +746,12 @@ echo -e "  ${BOLD}Username${NC}        : ${GREEN}${ADMIN_USER}${NC}"
 echo -e "  ${BOLD}Email${NC}           : ${GREEN}${ADMIN_EMAIL}${NC}"
 echo -e "  ${BOLD}Password${NC}        : (sesuai yang Anda masukkan tadi)"
 echo ""
+echo -e "  ${BOLD}Web Server${NC}      : Caddy (/etc/caddy/Caddyfile)"
 echo -e "  ${BOLD}FreeRADIUS Ports${NC}: 1812/udp (Auth), 1813/udp (Acct), 3799/udp (CoA)"
 echo -e "  ${BOLD}File Kredensial${NC} : ${YELLOW}${CRED_FILE}${NC} (chmod 600)"
 echo ""
 echo -e "  ${BOLD}Cek Status Service:${NC}"
-echo "    systemctl status freeradius nginx php8.3-fpm mariadb radius-reverb radius-watcher"
+echo "    systemctl status freeradius caddy php8.3-fpm mariadb radius-reverb radius-watcher"
 echo ""
 echo -e "  ${BOLD}Tambah Akun Admin Lain (kapan saja):${NC}"
 echo "    cd ${INSTALL_DIR} && sudo -u www-data php artisan radius:create-admin"

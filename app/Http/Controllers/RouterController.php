@@ -2,10 +2,14 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AppSetting;
+use App\Models\Radius\Nas;
 use App\Models\Router;
 use App\Services\MikrotikProfileSyncService;
+use App\Services\MikrotikService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Throwable;
 
 class RouterController extends Controller
 {
@@ -103,22 +107,61 @@ class RouterController extends Controller
     public function destroy(Router $router): RedirectResponse
     {
         $name = $router->name;
+        $host = $router->host;
+        $appHost = (string) parse_url((string) config('app.url'), PHP_URL_HOST);
+        $candidateRadiusIps = array_values(array_unique(array_filter([
+            trim((string) ($router->radius_server_ip ?? '')),
+            trim((string) AppSetting::getValue('radius_server_ip', '')),
+            filter_var($appHost, FILTER_VALIDATE_IP) ? $appHost : '',
+        ])));
+
+        $notes = [];
+        $warnings = [];
+
         $cleanup = $this->profileSync->cleanupSystemProfilesFromRouter($router);
+        if ($cleanup['deleted'] > 0) {
+            $notes[] = "{$cleanup['deleted']} profil sistem dihapus dari MikroTik";
+        }
+        if (! empty($cleanup['error'])) {
+            $warnings[] = 'pembersihan profil di MikroTik gagal ('.$cleanup['error'].')';
+        }
+
+        try {
+            $resetRes = MikrotikService::fromRouter($router, maxTimeout: 8)->removeRadiusConfig(
+                radiusServerIps: $candidateRadiusIps,
+                radiusSecret: $router->radius_secret,
+            );
+            $notes[] = sprintf(
+                'RADIUS MikroTik dikembalikan ke awal (%d client dihapus, Hotspot %d profil & PPP AAA use-radius=no)',
+                $resetRes['removed_radius'],
+                $resetRes['hotspot_profiles_reset']
+            );
+            if (! empty($resetRes['errors'])) {
+                $warnings[] = 'sebagian reset RADIUS MikroTik bermasalah ('.implode('; ', $resetRes['errors']).')';
+            }
+        } catch (Throwable $e) {
+            $warnings[] = 'reset konfigurasi RADIUS di MikroTik gagal ('.$e->getMessage().')';
+        }
+
+        try {
+            Nas::query()->where('nasname', $host)->delete();
+        } catch (Throwable) {
+            // Non-fatal if RADIUS DB is offline
+        }
+
         $router->delete();
         $this->profileSync->forgetCatalogCache();
 
-        $note = $cleanup['deleted'] > 0
-            ? " & {$cleanup['deleted']} profil sistem dihapus dari MikroTik"
-            : '';
+        $suffix = ! empty($notes) ? ' & '.implode(' + ', $notes) : '';
 
-        if (! empty($cleanup['error'])) {
+        if (! empty($warnings)) {
             return redirect()
                 ->route('radius.sessions')
-                ->with('warning', "Router \"{$name}\" berhasil dihapus, namun pembersihan profil di MikroTik gagal ({$cleanup['error']}).");
+                ->with('warning', "Router \"{$name}\" berhasil dihapus{$suffix}, namun: ".implode('; ', $warnings).'.');
         }
 
         return redirect()
             ->route('radius.sessions')
-            ->with('success', "Router \"{$name}\" berhasil dihapus{$note}.");
+            ->with('success', "Router \"{$name}\" berhasil dihapus{$suffix}.");
     }
 }

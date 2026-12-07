@@ -421,53 +421,59 @@ class MikrotikService
                 ->equal('port', (string) max(1, $coaPort))
         )->read();
 
-        // 3. Synchronize Hotspot Server Profiles use-radius based on selected service_type
+        // 3. Synchronize Hotspot Server Profiles: /ip hotspot profile set [find name!="default"] use-radius=(yes|no)
         $hotspotProfilesUpdated = 0;
         $hotspotProfilesDisabled = 0;
         $wantHotspot = $enableHotspotRadius && in_array($serviceType, ['hotspot', 'both'], true);
-        $hsProfiles = $client->query(new Query('/ip/hotspot/profile/print'))->read();
-        if (is_array($hsProfiles)) {
-            foreach ($hsProfiles as $hp) {
-                if (! is_array($hp) || empty($hp['.id'])) {
-                    continue;
-                }
-                if ($wantHotspot) {
-                    if (($hp['name'] ?? '') === 'default') {
+        try {
+            $hsProfiles = $client->query(new Query('/ip/hotspot/profile/print'))->read();
+            if (is_array($hsProfiles)) {
+                foreach ($hsProfiles as $hp) {
+                    if (! is_array($hp) || empty($hp['.id']) || strtolower(trim((string) ($hp['name'] ?? ''))) === 'default') {
                         continue;
                     }
-                    $client->query(
+                    $setHs = $client->query(
                         (new Query('/ip/hotspot/profile/set'))
                             ->equal('.id', $hp['.id'])
-                            ->equal('use-radius', 'yes')
+                            ->equal('use-radius', $wantHotspot ? 'yes' : 'no')
                     )->read();
-                    $hotspotProfilesUpdated++;
-                } else {
-                    $useRadius = strtolower((string) ($hp['use-radius'] ?? ''));
-                    if ($useRadius === 'yes' || $useRadius === 'true') {
+                    if (is_array($setHs) && isset($setHs['after']['message'])) {
                         $client->query(
                             (new Query('/ip/hotspot/profile/set'))
-                                ->equal('.id', $hp['.id'])
-                                ->equal('use-radius', 'no')
+                                ->equal('numbers', $hp['.id'])
+                                ->equal('use-radius', $wantHotspot ? 'yes' : 'no')
                         )->read();
+                    }
+                    if ($wantHotspot) {
+                        $hotspotProfilesUpdated++;
+                    } else {
                         $hotspotProfilesDisabled++;
                     }
                 }
             }
+        } catch (Throwable) {
+            // Router may not have hotspot package installed
         }
 
-        // 4. Synchronize PPP AAA use-radius based on selected service_type
+        // 4. Synchronize PPP AAA: /ppp aaa set use-radius=(yes|no)
         $wantPppoe = in_array($serviceType, ['pppoe', 'both'], true);
-        if ($wantPppoe) {
-            $client->query(
-                (new Query('/ppp/aaa/set'))
-                    ->equal('use-radius', 'yes')
-                    ->equal('accounting', 'yes')
-            )->read();
-        } else {
-            $client->query(
-                (new Query('/ppp/aaa/set'))
-                    ->equal('use-radius', 'no')
-            )->read();
+        try {
+            if ($wantPppoe) {
+                $pppRes = $client->query(
+                    (new Query('/ppp/aaa/set'))
+                        ->equal('use-radius', 'yes')
+                        ->equal('accounting', 'yes')
+                )->read();
+                $this->assertNoTrap($pppRes, 'Mengaktifkan PPP AAA use-radius=yes');
+            } else {
+                $pppRes = $client->query(
+                    (new Query('/ppp/aaa/set'))
+                        ->equal('use-radius', 'no')
+                )->read();
+                $this->assertNoTrap($pppRes, 'Menonaktifkan PPP AAA use-radius=no');
+            }
+        } catch (Throwable) {
+            // Router may not have ppp package installed
         }
 
         $details = [];
@@ -503,13 +509,15 @@ class MikrotikService
 
     /**
      * Revert MikroTik RADIUS configuration back to default when removing a router from RadiusOps:
-     * - Remove matching /radius client entry (by RadiusOps comment, candidate server IPs, or router RADIUS secret)
-     * - Disable /radius/incoming (accept=no)
-     * - Set /ip/hotspot/profile use-radius=no
-     * - Set /ppp/aaa use-radius=no
+     * - /radius remove [find where address=<panel_ip>] (also matches RadiusOps comment or router secret)
+     * - /radius incoming set accept=no
+     * - /ip hotspot profile set [find name!="default"] use-radius=no
+     * - /ppp aaa set use-radius=no
+     *
+     * Each step is isolated so a missing package or single trap never prevents the other resets.
      *
      * @param  string|array<int, string>|null  $radiusServerIps
-     * @return array{removed_radius: int, hotspot_profiles_reset: int, incoming_disabled: bool, ppp_aaa_reset: bool}
+     * @return array{removed_radius: int, hotspot_profiles_reset: int, incoming_disabled: bool, ppp_aaa_reset: bool, errors: array<int, string>}
      */
     public function removeRadiusConfig(string|array|null $radiusServerIps = null, ?string $radiusSecret = null): array
     {
@@ -524,83 +532,129 @@ class MikrotikService
         }
         $candidateIps = array_values(array_unique($candidateIps));
         $secretMatch = trim((string) ($radiusSecret ?? ''));
+        $errors = [];
 
-        // 1. Remove /radius client entries belonging to this panel / router
+        // 1. Remove matching /radius client entries (with .id + numbers fallback & verification)
         $removedRadius = 0;
-        $entries = $client->query(new Query('/radius/print'))->read();
-        if (is_array($entries)) {
-            foreach ($entries as $entry) {
-                if (! is_array($entry) || empty($entry['.id'])) {
-                    continue;
+        try {
+            $entries = $client->query(new Query('/radius/print'))->read();
+            if (is_array($entries)) {
+                $idsToRemove = [];
+                foreach ($entries as $entry) {
+                    if (! is_array($entry) || empty($entry['.id'])) {
+                        continue;
+                    }
+                    $addr = trim((string) ($entry['address'] ?? ''));
+                    $comment = trim((string) ($entry['comment'] ?? ''));
+                    $entrySecret = trim((string) ($entry['secret'] ?? ''));
+
+                    $matchesIp = $addr !== '' && in_array($addr, $candidateIps, true);
+                    $matchesComment = $comment !== '' && stripos($comment, 'RadiusOps') !== false;
+                    $matchesSecret = $secretMatch !== '' && $entrySecret === $secretMatch;
+
+                    if ($matchesIp || $matchesComment || $matchesSecret) {
+                        $idsToRemove[] = ['id' => $entry['.id'], 'addr' => $addr];
+                    }
                 }
-                $addr = trim((string) ($entry['address'] ?? ''));
-                $comment = trim((string) ($entry['comment'] ?? ''));
-                $entrySecret = trim((string) ($entry['secret'] ?? ''));
 
-                $matchesComment = $comment !== '' && stripos($comment, 'RadiusOps') !== false;
-                $matchesIp = $addr !== '' && in_array($addr, $candidateIps, true);
-                $matchesSecret = $secretMatch !== '' && $entrySecret === $secretMatch;
-
-                if ($matchesComment || $matchesIp || $matchesSecret) {
+                foreach ($idsToRemove as $target) {
                     $rmRes = $client->query(
                         (new Query('/radius/remove'))
-                            ->equal('.id', $entry['.id'])
+                            ->equal('.id', $target['id'])
                     )->read();
 
-                    // Fallback to `numbers` parameter if RouterOS traps on `.id`
                     if (is_array($rmRes) && isset($rmRes['after']['message'])) {
                         $rmRes = $client->query(
                             (new Query('/radius/remove'))
-                                ->equal('numbers', $entry['.id'])
+                                ->equal('numbers', $target['id'])
                         )->read();
                     }
 
-                    $this->assertNoTrap($rmRes, "Menghapus /radius client ({$addr}) di MikroTik");
+                    $this->assertNoTrap($rmRes, "Hapus /radius ({$target['addr']})");
                     $removedRadius++;
                 }
+
+                // Double-check if any targeted ID still remains (RouterOS v6 safety net)
+                if (! empty($idsToRemove)) {
+                    $remaining = $client->query(new Query('/radius/print'))->read();
+                    if (is_array($remaining)) {
+                        $targetIds = array_column($idsToRemove, 'id');
+                        foreach ($remaining as $entry) {
+                            if (is_array($entry) && ! empty($entry['.id']) && in_array($entry['.id'], $targetIds, true)) {
+                                $client->query(
+                                    (new Query('/radius/remove'))
+                                        ->equal('numbers', $entry['.id'])
+                                )->read();
+                            }
+                        }
+                    }
+                }
             }
+        } catch (Throwable $e) {
+            $errors[] = $e->getMessage();
         }
 
-        // 2. Uncheck RADIUS Incoming (accept=no)
-        $incRes = $client->query(
-            (new Query('/radius/incoming/set'))
-                ->equal('accept', 'no')
-        )->read();
-        $this->assertNoTrap($incRes, 'Menonaktifkan RADIUS Incoming di MikroTik');
+        // 2. Uncheck RADIUS Incoming: /radius incoming set accept=no
+        $incomingDisabled = false;
+        try {
+            $incRes = $client->query(
+                (new Query('/radius/incoming/set'))
+                    ->equal('accept', 'no')
+            )->read();
+            $this->assertNoTrap($incRes, 'Nonaktifkan /radius/incoming');
+            $incomingDisabled = true;
+        } catch (Throwable $e) {
+            $errors[] = $e->getMessage();
+        }
 
-        // 3. Reset all Hotspot Server Profiles to use-radius=no
+        // 3. Reset all non-default Hotspot Server Profiles: /ip hotspot profile set [find name!="default"] use-radius=no
         $hotspotProfilesReset = 0;
-        $hsProfiles = $client->query(new Query('/ip/hotspot/profile/print'))->read();
-        if (is_array($hsProfiles)) {
-            foreach ($hsProfiles as $hp) {
-                if (! is_array($hp) || empty($hp['.id'])) {
-                    continue;
-                }
-                $useRadius = strtolower((string) ($hp['use-radius'] ?? ''));
-                if ($useRadius === 'yes' || $useRadius === 'true') {
+        try {
+            $hsProfiles = $client->query(new Query('/ip/hotspot/profile/print'))->read();
+            if (is_array($hsProfiles)) {
+                foreach ($hsProfiles as $hp) {
+                    if (! is_array($hp) || empty($hp['.id']) || strtolower(trim((string) ($hp['name'] ?? ''))) === 'default') {
+                        continue;
+                    }
                     $hsRes = $client->query(
                         (new Query('/ip/hotspot/profile/set'))
                             ->equal('.id', $hp['.id'])
                             ->equal('use-radius', 'no')
                     )->read();
+                    if (is_array($hsRes) && isset($hsRes['after']['message'])) {
+                        $hsRes = $client->query(
+                            (new Query('/ip/hotspot/profile/set'))
+                                ->equal('numbers', $hp['.id'])
+                                ->equal('use-radius', 'no')
+                        )->read();
+                    }
                     $this->assertNoTrap($hsRes, 'Reset Hotspot profile use-radius=no');
                     $hotspotProfilesReset++;
                 }
             }
+        } catch (Throwable $e) {
+            $errors[] = $e->getMessage();
         }
 
-        // 4. Reset PPP AAA to use-radius=no
-        $pppRes = $client->query(
-            (new Query('/ppp/aaa/set'))
-                ->equal('use-radius', 'no')
-        )->read();
-        $this->assertNoTrap($pppRes, 'Reset PPP AAA use-radius=no');
+        // 4. Reset PPP AAA: /ppp aaa set use-radius=no
+        $pppAaaReset = false;
+        try {
+            $pppRes = $client->query(
+                (new Query('/ppp/aaa/set'))
+                    ->equal('use-radius', 'no')
+            )->read();
+            $this->assertNoTrap($pppRes, 'Reset PPP AAA use-radius=no');
+            $pppAaaReset = true;
+        } catch (Throwable $e) {
+            $errors[] = $e->getMessage();
+        }
 
         return [
             'removed_radius' => $removedRadius,
             'hotspot_profiles_reset' => $hotspotProfilesReset,
-            'incoming_disabled' => true,
-            'ppp_aaa_reset' => true,
+            'incoming_disabled' => $incomingDisabled,
+            'ppp_aaa_reset' => $pppAaaReset,
+            'errors' => $errors,
         ];
     }
 

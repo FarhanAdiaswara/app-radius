@@ -72,7 +72,21 @@ const formatDate = (iso) => {
 
 const copyText = async (text, key) => {
     try {
-        await navigator.clipboard.writeText(text);
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+        } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.top = '-9999px';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            if (!ok) throw new Error('execCommand copy failed');
+        }
         copiedKey.value = key;
         toast.success('Perintah berhasil disalin.');
         setTimeout(() => {
@@ -373,28 +387,35 @@ onBeforeUnmount(() => {
                     </ul>
                 </div>
 
-                <!-- Live Update Progress & Log Terminal -->
+                <!-- Live Update Progress (shown only while running or if failed; hidden once completed) -->
                 <div
-                    v-if="liveStatus && liveStatus.status !== 'idle'"
+                    v-if="liveStatus && (liveStatus.status === 'running' || liveStatus.status === 'failed')"
                     class="mt-5 rounded-xl border overflow-hidden"
                     :class="
                         liveStatus.status === 'failed'
                             ? 'border-rose-500/35 bg-rose-500/5'
-                            : liveStatus.status === 'success'
-                                ? 'border-emerald-500/35 bg-emerald-500/5'
-                                : 'border-[#562FD6]/35 bg-[#562FD6]/5'
+                            : 'border-[#562FD6]/35 bg-[#562FD6]/5'
                     "
                 >
                     <div class="px-4 py-3 flex items-center justify-between gap-3 border-b border-slate-200/60 dark:border-slate-800">
                         <div class="flex items-center gap-2 text-xs font-bold">
                             <Loader2 v-if="liveStatus.status === 'running'" class="w-4 h-4 text-[#562FD6] animate-spin" />
-                            <CheckCircle2 v-else-if="liveStatus.status === 'success'" class="w-4 h-4 text-emerald-500" />
                             <AlertTriangle v-else class="w-4 h-4 text-rose-500" />
                             <span class="text-slate-900 dark:text-white">{{ liveStatus.step || liveStatus.status }}</span>
                         </div>
-                        <span v-if="liveStatus.started_at" class="text-[11px] text-slate-400">
-                            {{ formatDate(liveStatus.finished_at || liveStatus.started_at) }}
-                        </span>
+                        <div class="flex items-center gap-2">
+                            <span v-if="liveStatus.started_at" class="text-[11px] text-slate-400">
+                                {{ formatDate(liveStatus.finished_at || liveStatus.started_at) }}
+                            </span>
+                            <button
+                                v-if="liveStatus.status === 'failed'"
+                                type="button"
+                                @click="liveStatus = { status: 'idle', log: '' }"
+                                class="text-[11px] font-semibold text-rose-500 hover:underline cursor-pointer"
+                            >
+                                Tutup
+                            </button>
+                        </div>
                     </div>
                     <pre
                         v-if="liveStatus.log"

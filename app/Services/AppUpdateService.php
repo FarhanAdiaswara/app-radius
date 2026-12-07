@@ -378,9 +378,14 @@ class AppUpdateService
             return false;
         }
 
-        $bash = is_executable('/usr/bin/bash') ? '/usr/bin/bash' : '/bin/bash';
-
         try {
+            // `sudo -n -l` reliably lists NOPASSWD rules for www-data across Debian/Ubuntu symlink layouts
+            $list = Process::timeout(3)->run(['sudo', '-n', '-l']);
+            if ($list->successful() && str_contains($list->output(), $script)) {
+                return true;
+            }
+
+            $bash = is_executable('/usr/bin/bash') ? '/usr/bin/bash' : '/bin/bash';
             $res = Process::timeout(3)->run(['sudo', '-n', '-l', $bash, $script]);
 
             return $res->successful();

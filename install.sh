@@ -233,7 +233,8 @@ apt-get update -y
 apt-get install -y \
     curl wget git unzip sudo ca-certificates gnupg lsb-release \
     apt-transport-https debian-keyring debian-archive-keyring \
-    openssl python3 cron wireguard-tools
+    openssl python3 cron
+apt-get install -y --no-install-recommends wireguard-tools iproute2
 
 if [[ -z "$OS_CODENAME" ]]; then
     OS_CODENAME="$(lsb_release -sc)"

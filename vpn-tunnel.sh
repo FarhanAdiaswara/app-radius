@@ -123,7 +123,7 @@ PYEOF
     if [[ "$VPN_VM_PROTOCOL" == "wireguard" ]]; then
         if ! command -v wg >/dev/null 2>&1 || ! command -v wg-quick >/dev/null 2>&1; then
             local apt_err
-            if ! apt_err="$(apt-get update -qq 2>&1 && apt-get install -y -qq wireguard-tools iproute2 2>&1)"; then
+            if ! apt_err="$(apt-get update -qq 2>&1 && apt-get install -y -qq --no-install-recommends wireguard-tools iproute2 2>&1)"; then
                 python3 - "$apt_err" <<'PYEOF'
 import json, sys
 print(json.dumps({"ok": False, "message": "Gagal install wireguard-tools: " + sys.argv[1][-300:]}))
@@ -201,7 +201,7 @@ PYEOF
 
         if ! command -v sstpc >/dev/null 2>&1; then
             local apt_err
-            if ! apt_err="$(apt-get update -qq 2>&1 && apt-get install -y -qq sstp-client ppp 2>&1)"; then
+            if ! apt_err="$(apt-get update -qq 2>&1 && apt-get install -y -qq --no-install-recommends sstp-client ppp 2>&1)"; then
                 python3 - "$apt_err" <<'PYEOF'
 import json, sys
 print(json.dumps({"ok": False, "message": "Gagal install sstp-client: " + sys.argv[1][-300:]}))

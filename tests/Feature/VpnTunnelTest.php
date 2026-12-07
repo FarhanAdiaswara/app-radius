@@ -103,7 +103,8 @@ class VpnTunnelTest extends TestCase
         $wgPeer = VpnPeer::where('name', 'Cabang-WireGuard')->firstOrFail();
         $this->assertSame('10.99.0.10', $wgPeer->vpn_ip);
         $this->assertTrue($wgPeer->nat_api_enabled);
-        $this->assertSame(18701, $wgPeer->nat_api_port);
+        $this->assertGreaterThanOrEqual(20000, $wgPeer->nat_api_port);
+        $this->assertLessThanOrEqual(59999, $wgPeer->nat_api_port);
         $this->assertNotEmpty($wgPeer->wg_public_key);
         $this->assertNotEmpty($wgPeer->wg_private_key);
         $this->assertDatabaseHas('routers', [
@@ -112,10 +113,12 @@ class VpnTunnelTest extends TestCase
             'radius_server_ip' => '10.99.0.2',
         ]);
 
-        // 3. Add L2TP branch peer (auto-allocates 10.99.0.11)
+        // 3. Add L2TP branch peer (system auto-allocates 10.99.0.11 & distinct random CHR port, ignoring manual overrides)
         $this->actingAs($admin)->post('/radius/vpn/peers', [
             'name' => 'Cabang-L2TP',
             'protocol' => 'l2tp',
+            'vpn_ip' => '10.99.0.10',
+            'nat_api_port' => $wgPeer->nat_api_port,
             'service_type' => 'pppoe',
             'coa_port' => 3799,
             'radius_secret' => 'L2TPSECRET02',
@@ -125,7 +128,9 @@ class VpnTunnelTest extends TestCase
 
         $l2tpPeer = VpnPeer::where('name', 'Cabang-L2TP')->firstOrFail();
         $this->assertSame('10.99.0.11', $l2tpPeer->vpn_ip);
-        $this->assertSame(18702, $l2tpPeer->nat_api_port);
+        $this->assertGreaterThanOrEqual(20000, $l2tpPeer->nat_api_port);
+        $this->assertLessThanOrEqual(59999, $l2tpPeer->nat_api_port);
+        $this->assertNotSame($wgPeer->nat_api_port, $l2tpPeer->nat_api_port);
         $this->assertNotEmpty($l2tpPeer->ppp_username);
         $this->assertNotEmpty($l2tpPeer->ppp_password);
 
@@ -216,25 +221,22 @@ class VpnTunnelTest extends TestCase
         $this->assertSame('rem-gudang', $remotePeer->ppp_username);
         $this->assertDatabaseMissing('routers', ['host' => '10.99.0.10']);
 
-        $this->assertDatabaseHas('vpn_port_forwards', [
-            'vpn_peer_id' => $remotePeer->id,
-            'service_preset' => 'winbox',
-            'public_port' => 18291,
-            'target_port' => 8291,
-        ]);
-        $this->assertDatabaseHas('vpn_port_forwards', [
-            'vpn_peer_id' => $remotePeer->id,
-            'service_preset' => 'webfig',
-            'public_port' => 18080,
-            'target_port' => 80,
-        ]);
-        $this->assertDatabaseHas('vpn_port_forwards', [
-            'vpn_peer_id' => $remotePeer->id,
-            'service_preset' => 'custom',
-            'label' => 'OLT-Web',
-            'public_port' => 18500,
-            'target_port' => 8080,
-        ]);
+        $winboxPf = VpnPortForward::where('vpn_peer_id', $remotePeer->id)->where('service_preset', 'winbox')->firstOrFail();
+        $webfigPf = VpnPortForward::where('vpn_peer_id', $remotePeer->id)->where('service_preset', 'webfig')->firstOrFail();
+        $customPf = VpnPortForward::where('vpn_peer_id', $remotePeer->id)->where('service_preset', 'custom')->firstOrFail();
+
+        $this->assertSame(8291, $winboxPf->target_port);
+        $this->assertSame(80, $webfigPf->target_port);
+        $this->assertSame('OLT-Web', $customPf->label);
+        $this->assertSame(8080, $customPf->target_port);
+
+        // All public CHR ports must be unique system-assigned random ports in [20000, 59999]
+        $ports = [$winboxPf->public_port, $webfigPf->public_port, $customPf->public_port];
+        $this->assertCount(3, array_unique($ports));
+        foreach ($ports as $port) {
+            $this->assertGreaterThanOrEqual(20000, $port);
+            $this->assertLessThanOrEqual(59999, $port);
+        }
 
         // 3. Script for standalone remote VPN must NOT contain /radius add, and must list Remote Access Endpoints
         $scriptRes = $this->actingAs($admin)->getJson("/radius/vpn/peers/{$remotePeer->id}/script");
@@ -242,37 +244,28 @@ class VpnTunnelTest extends TestCase
         $script = (string) $scriptRes->json('script');
         $this->assertStringContainsString('/interface l2tp-client add', $script);
         $this->assertStringContainsString('# Remote Access Endpoints (via DST-NAT CHR):', $script);
-        $this->assertStringContainsString('vpn.example.id:18291 -> 10.99.0.10:8291', $script);
+        $this->assertStringContainsString("vpn.example.id:{$winboxPf->public_port} -> 10.99.0.10:8291", $script);
         $this->assertStringNotContainsString('/radius add', $script);
 
-        // 4. Add manual SSH DST-NAT rule on the remote peer
+        // 4. Add SSH DST-NAT rule on the remote peer (system assigns a unique random port even if manual port passed)
         $addPf = $this->actingAs($admin)->post('/radius/vpn/port-forwards', [
             'vpn_peer_id' => $remotePeer->id,
             'service_preset' => 'ssh',
             'label' => 'SSH-Router',
             'protocol' => 'tcp',
+            'public_port' => $winboxPf->public_port,
             'target_port' => 22,
             'sync_chr' => false,
         ]);
         $addPf->assertRedirect('/radius/vpn');
 
         $sshPf = VpnPortForward::where('label', 'SSH-Router')->firstOrFail();
-        $this->assertSame(18022, $sshPf->public_port);
+        $this->assertGreaterThanOrEqual(20000, $sshPf->public_port);
+        $this->assertLessThanOrEqual(59999, $sshPf->public_port);
+        $this->assertNotContains($sshPf->public_port, $ports);
         $this->assertTrue($sshPf->is_active);
 
-        // 5. Duplicate public port on same protocol must fail validation
-        $dupPf = $this->actingAs($admin)->post('/radius/vpn/port-forwards', [
-            'vpn_peer_id' => $remotePeer->id,
-            'service_preset' => 'winbox',
-            'label' => 'Winbox-Dup',
-            'protocol' => 'tcp',
-            'public_port' => 18291,
-            'target_port' => 8291,
-            'sync_chr' => false,
-        ]);
-        $dupPf->assertSessionHasErrors('public_port');
-
-        // 6. Toggle port forward and toggle remote peer
+        // 5. Toggle port forward and toggle remote peer
         $this->actingAs($admin)->post("/radius/vpn/port-forwards/{$sshPf->id}/toggle")->assertRedirect('/radius/vpn');
         $this->assertFalse($sshPf->fresh()->is_active);
 

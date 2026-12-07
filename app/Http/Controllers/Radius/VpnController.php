@@ -341,7 +341,6 @@ class VpnController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:120'],
             'protocol' => ['required', 'in:wireguard,l2tp,sstp'],
-            'vpn_ip' => ['nullable', 'ip'],
             'radius_secret' => ['nullable', 'string', 'max:60'],
             'service_type' => ['required', 'in:hotspot,pppoe,both'],
             'coa_port' => ['required', 'integer', 'min:1', 'max:65535'],
@@ -349,33 +348,20 @@ class VpnController extends Controller
             'api_username' => ['nullable', 'string', 'max:120'],
             'api_password' => ['nullable', 'string', 'max:255'],
             'nat_api_enabled' => ['boolean'],
-            'nat_api_port' => ['nullable', 'integer', 'min:1024', 'max:65535'],
             'notes' => ['nullable', 'string', 'max:500'],
             'sync_chr' => ['boolean'],
             'register_nas' => ['boolean'],
         ]);
 
-        $vpnIp = trim((string) ($validated['vpn_ip'] ?? '')) ?: $this->vpnService->nextAvailableVpnIp($hub);
-
-        if ($vpnIp === $hub->hub_vpn_ip || $vpnIp === $hub->server_vpn_ip) {
-            return redirect()->back()->withErrors(['vpn_ip' => 'IP VPN tidak boleh sama dengan IP Hub CHR atau IP Server RADIUS.']);
-        }
-
-        if ($hub->peers()->where('vpn_ip', $vpnIp)->exists()) {
-            return redirect()->back()->withErrors(['vpn_ip' => "IP VPN {$vpnIp} sudah digunakan router cabang lain."]);
+        // Always system-allocated to prevent IP & CHR public port collisions
+        try {
+            $vpnIp = $this->vpnService->nextAvailableVpnIp($hub);
+        } catch (Throwable $e) {
+            return redirect()->back()->with('error', $e->getMessage());
         }
 
         $natApiEnabled = (bool) ($validated['nat_api_enabled'] ?? true);
-        $natApiPort = null;
-        if ($natApiEnabled) {
-            $natApiPort = ! empty($validated['nat_api_port'])
-                ? (int) $validated['nat_api_port']
-                : $this->vpnService->nextAvailableNatApiPort($hub);
-
-            if ($hub->peers()->where('nat_api_port', $natApiPort)->exists()) {
-                return redirect()->back()->withErrors(['nat_api_port' => "Port DST-NAT {$natApiPort} sudah digunakan router cabang lain."]);
-            }
-        }
+        $natApiPort = $natApiEnabled ? $this->vpnService->nextAvailableNatApiPort($hub) : null;
 
         $protocol = $validated['protocol'];
         $peerData = [
@@ -463,7 +449,6 @@ class VpnController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:120'],
             'protocol' => ['required', 'in:wireguard,l2tp,sstp'],
-            'vpn_ip' => ['nullable', 'ip'],
             'ppp_username' => ['nullable', 'string', 'max:120', 'regex:/^[A-Za-z0-9._-]+$/'],
             'ppp_password' => ['nullable', 'string', 'max:120'],
             'notes' => ['nullable', 'string', 'max:500'],
@@ -474,17 +459,13 @@ class VpnController extends Controller
             'preset_ssh' => ['boolean'],
             'custom_label' => ['nullable', 'string', 'max:80'],
             'custom_target_port' => ['nullable', 'integer', 'min:1', 'max:65535'],
-            'custom_public_port' => ['nullable', 'integer', 'min:1024', 'max:65535'],
         ]);
 
-        $vpnIp = trim((string) ($validated['vpn_ip'] ?? '')) ?: $this->vpnService->nextAvailableVpnIp($hub);
-
-        if ($vpnIp === $hub->hub_vpn_ip || $vpnIp === $hub->server_vpn_ip) {
-            return redirect()->back()->withErrors(['vpn_ip' => 'IP VPN tidak boleh sama dengan IP Hub CHR atau IP Server RADIUS.']);
-        }
-
-        if ($hub->peers()->where('vpn_ip', $vpnIp)->exists()) {
-            return redirect()->back()->withErrors(['vpn_ip' => "IP VPN {$vpnIp} sudah digunakan peer lain."]);
+        // Always system-allocated so VPN IP never collides
+        try {
+            $vpnIp = $this->vpnService->nextAvailableVpnIp($hub);
+        } catch (Throwable $e) {
+            return redirect()->back()->with('error', $e->getMessage());
         }
 
         $protocol = $validated['protocol'];
@@ -550,13 +531,12 @@ class VpnController extends Controller
                 'preset' => 'custom',
                 'label' => trim((string) ($validated['custom_label'] ?? '')) ?: ('Port '.$validated['custom_target_port']),
                 'target_port' => (int) $validated['custom_target_port'],
-                'public_port' => ! empty($validated['custom_public_port']) ? (int) $validated['custom_public_port'] : null,
             ];
         }
 
         $createdForwards = 0;
         foreach ($presets as $pCfg) {
-            $pubPort = $pCfg['public_port'] ?: $this->vpnService->nextAvailablePublicPort($hub, $pCfg['preset'], 'tcp');
+            $pubPort = $this->vpnService->nextAvailablePublicPort($hub, $pCfg['preset'], 'tcp');
             $pf = VpnPortForward::create([
                 'vpn_hub_id' => $hub->id,
                 'vpn_peer_id' => $peer->id,
@@ -633,7 +613,6 @@ class VpnController extends Controller
             'service_preset' => ['required', 'in:winbox,webfig,api,ssh,custom'],
             'label' => ['required', 'string', 'max:80'],
             'protocol' => ['required', 'in:tcp,udp'],
-            'public_port' => ['nullable', 'integer', 'min:1024', 'max:65535'],
             'target_ip' => ['nullable', 'ip'],
             'target_port' => ['required', 'integer', 'min:1', 'max:65535'],
             'notes' => ['nullable', 'string', 'max:255'],
@@ -642,24 +621,8 @@ class VpnController extends Controller
 
         $peer = VpnPeer::query()->where('vpn_hub_id', $hub->id)->findOrFail($validated['vpn_peer_id']);
         $proto = $validated['protocol'];
-        $publicPort = ! empty($validated['public_port'])
-            ? (int) $validated['public_port']
-            : $this->vpnService->nextAvailablePublicPort($hub, $validated['service_preset'], $proto);
-
-        $portTaken = $hub->portForwards()
-            ->where('protocol', $proto)
-            ->where('public_port', $publicPort)
-            ->exists();
-
-        if (! $portTaken && $proto === 'tcp') {
-            $portTaken = $hub->peers()->where('nat_api_port', $publicPort)->exists();
-        }
-
-        if ($portTaken) {
-            return redirect()->back()->withErrors([
-                'public_port' => "Port publik {$publicPort}/{$proto} sudah digunakan rule DST-NAT lain di CHR.",
-            ]);
-        }
+        // Always randomly assigned by the system to prevent CHR port collisions
+        $publicPort = $this->vpnService->nextAvailablePublicPort($hub, $validated['service_preset'], $proto);
 
         $pf = VpnPortForward::create([
             'vpn_hub_id' => $hub->id,

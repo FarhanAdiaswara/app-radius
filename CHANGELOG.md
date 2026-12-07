@@ -1,5 +1,10 @@
 # Changelog — RadiusOps (app-radius)
 
+## [1.6.1] - 2026-12-07
+### Penyempurnaan
+- **Alokasi Sistem 100% Otomatis**: IP VPN statis dan **Port Publik CHR acak** (`20000–59999`) kini ditetapkan sepenuhnya oleh sistem (tanpa input manual) agar bebas bentrok IP maupun port serta lebih aman dari port scanner.
+- **Tata Letak Profesional VPN Hub**: Header ringkas, 4 kartu KPI, panel konfigurasi & WireGuard Public Keys CHR yang dapat dilipat (*collapsible*), modal bernomor 2 kolom yang sejajar rapi, serta **pencarian & pagination persisten** (`TablePagination`) di ketiga tab (*Router Cabang*, *VPN Remote*, *Remote Ports*).
+
 ## [1.6.0] - 2026-12-07
 ### Fitur Baru
 - **Manajemen VPN Remote Mandiri** di halaman **VPN Hub CHR** (`/radius/vpn`): buat akun VPN non-RADIUS (WireGuard / L2TP / SSTP) untuk akses remote Winbox, WebFig, API, SSH, atau port custom tanpa terdaftar ke FreeRADIUS.

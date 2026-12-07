@@ -108,18 +108,14 @@ class VpnHubService
     }
 
     /**
-     * Allocate the next free public DST-NAT port on CHR, avoiding collisions across both
-     * `vpn_port_forwards` and legacy `vpn_peers.nat_api_port`.
+     * Allocate a random free public DST-NAT port on CHR (range 20000–59999),
+     * avoiding collisions across `vpn_port_forwards`, `vpn_peers.nat_api_port`,
+     * and the Hub's own API / WireGuard ports.
      */
     public function nextAvailablePublicPort(VpnHub $hub, string $preset = 'custom', string $protocol = 'tcp'): int
     {
-        $startPort = match ($preset) {
-            'winbox' => 18291,
-            'webfig' => 18080,
-            'api' => 18701,
-            'ssh' => 18022,
-            default => 18500,
-        };
+        $minPort = 20000;
+        $maxPort = 59999;
 
         $usedPf = $hub->portForwards()
             ->where('protocol', $protocol)
@@ -135,9 +131,26 @@ class VpnHubService
                 ->all()
             : [];
 
-        $used = array_flip(array_merge($usedPf, $usedApi));
+        $reserved = array_filter([
+            $protocol === 'tcp' ? (int) ($hub->api_port ?: 0) : 0,
+            $protocol === 'udp' ? (int) ($hub->wg_port ?: 0) : 0,
+        ]);
 
-        for ($port = $startPort; $port <= 65000; $port++) {
+        $used = array_flip(array_merge($usedPf, $usedApi, $reserved));
+
+        // Pick a truly random unused port first
+        for ($attempt = 0; $attempt < 500; $attempt++) {
+            $candidate = random_int($minPort, $maxPort);
+            if (! isset($used[$candidate])) {
+                return $candidate;
+            }
+        }
+
+        // Deterministic fallback scan from a random offset if range is heavily saturated
+        $offset = random_int($minPort, $maxPort);
+        $span = $maxPort - $minPort + 1;
+        for ($i = 0; $i < $span; $i++) {
+            $port = $minPort + (($offset - $minPort + $i) % $span);
             if (! isset($used[$port])) {
                 return $port;
             }

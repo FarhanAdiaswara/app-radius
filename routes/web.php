@@ -12,6 +12,7 @@ use App\Http\Controllers\Radius\QrController;
 use App\Http\Controllers\Radius\SessionController;
 use App\Http\Controllers\Radius\StatusController;
 use App\Http\Controllers\Radius\TemplateController;
+use App\Http\Controllers\Radius\UpdateController;
 use App\Http\Controllers\Radius\VoucherController;
 use Illuminate\Support\Facades\Route;
 
@@ -126,5 +127,15 @@ Route::middleware('auth')->group(function () {
         Route::post('/backup/restore', [BackupController::class, 'restore'])
             ->middleware('throttle:5,1')
             ->name('backup.restore');
+
+        // Changelog & One-Click Application Update
+        Route::get('/updates', [UpdateController::class, 'index'])->name('updates');
+        Route::post('/updates/check', [UpdateController::class, 'check'])
+            ->middleware('throttle:10,1')
+            ->name('updates.check');
+        Route::post('/updates/apply', [UpdateController::class, 'apply'])
+            ->middleware('throttle:3,1')
+            ->name('updates.apply');
+        Route::get('/updates/status', [UpdateController::class, 'status'])->name('updates.status');
     });
 });

@@ -471,6 +471,8 @@ class BackupRestoreService
         AppSetting::flushCache();
         $this->profileSync->forgetCatalogCache();
         Cache::forget('radius:mikrotik_catalog');
+        Cache::forget('radiusops:nas:index_payload');
+        Cache::forget('radiusops:dashboard:summary');
 
         // 5. Optional: push new VM IP to all active MikroTik routers immediately
         $mikrotikUpdated = 0;

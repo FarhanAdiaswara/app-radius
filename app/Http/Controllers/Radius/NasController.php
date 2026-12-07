@@ -11,6 +11,7 @@ use App\Services\MikrotikService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Process;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -18,32 +19,47 @@ use Throwable;
 
 class NasController extends Controller
 {
+    public const NAS_INDEX_CACHE_KEY = 'radiusops:nas:index_payload';
+
     public function __construct(
         private readonly MikrotikProfileSyncService $profileSync,
     ) {}
 
     public function index(): Response
     {
-        $radiusConnected = true;
-        $radiusError = null;
-        $nasByIp = [];
+        // Short-TTL cached FreeRADIUS `nas` lookup (auto-invalidated on any NAS mutation)
+        $nasSnapshot = Cache::remember(self::NAS_INDEX_CACHE_KEY, 30, function (): array {
+            $radiusConnected = true;
+            $radiusError = null;
+            $nasByIp = [];
 
-        try {
-            $nasRows = Nas::query()->orderByDesc('id')->get();
-            foreach ($nasRows as $n) {
-                $nasByIp[trim((string) $n->nasname)] = [
-                    'id' => $n->id,
-                    'nasname' => $n->nasname,
-                    'shortname' => $n->shortname,
-                    'ports' => (int) ($n->ports ?: 3799),
-                    'secret' => $n->secret,
-                    'description' => $n->description,
-                ];
+            try {
+                $nasRows = Nas::query()->orderByDesc('id')->get(['id', 'nasname', 'shortname', 'ports', 'secret', 'description']);
+                foreach ($nasRows as $n) {
+                    $nasByIp[trim((string) $n->nasname)] = [
+                        'id' => $n->id,
+                        'nasname' => $n->nasname,
+                        'shortname' => $n->shortname,
+                        'ports' => (int) ($n->ports ?: 3799),
+                        'secret' => $n->secret,
+                        'description' => $n->description,
+                    ];
+                }
+            } catch (Throwable $e) {
+                $radiusConnected = false;
+                $radiusError = $e->getMessage();
             }
-        } catch (Throwable $e) {
-            $radiusConnected = false;
-            $radiusError = $e->getMessage();
-        }
+
+            return [
+                'radiusConnected' => $radiusConnected,
+                'radiusError' => $radiusError,
+                'nasByIp' => $nasByIp,
+            ];
+        });
+
+        $radiusConnected = $nasSnapshot['radiusConnected'];
+        $radiusError = $nasSnapshot['radiusError'];
+        $nasByIp = $nasSnapshot['nasByIp'];
 
         $savedRadiusIp = AppSetting::getValue('radius_server_ip');
         if (! $savedRadiusIp) {
@@ -257,6 +273,8 @@ class NasController extends Controller
 
         $router->delete();
         $this->profileSync->forgetCatalogCache();
+        Cache::forget(self::NAS_INDEX_CACHE_KEY);
+        Cache::forget('radiusops:dashboard:summary');
 
         if ($nasDeleted) {
             $reload = $this->reloadFreeRadius();
@@ -346,6 +364,8 @@ class NasController extends Controller
     {
         try {
             $this->upsertNasRecord($router);
+            Cache::forget(self::NAS_INDEX_CACHE_KEY);
+            Cache::forget('radiusops:dashboard:summary');
             $reload = $this->reloadFreeRadius();
 
             if (! empty($reload['warning'])) {
@@ -416,6 +436,8 @@ class NasController extends Controller
 
         // 3. Auto-check & create missing system-managed profiles (rad-hs-* / rad-pppoe-*) on this router
         $this->profileSync->forgetCatalogCache();
+        Cache::forget(self::NAS_INDEX_CACHE_KEY);
+        Cache::forget('radiusops:dashboard:summary');
         if ($router->is_active) {
             $syncRes = $this->profileSync->syncSystemProfilesToRouter($router);
             if ($syncRes['created'] > 0) {

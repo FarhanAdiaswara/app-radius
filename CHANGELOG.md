@@ -1,0 +1,38 @@
+# Changelog — RadiusOps (app-radius)
+
+## [1.4.0] - 2026-12-07
+### Fitur Baru
+- Halaman **Changelog & Update Aplikasi** (`/radius/updates`) lengkap dengan pengecekan versi terbaru dari GitHub, daftar commit masuk, serta tombol **Update Sekarang** dengan live log progres.
+- Script `update.sh` untuk update otomatis satu perintah di Ubuntu Server & Debian (git pull, composer, build Vite Linux, migrate, optimize, dan restart service).
+- Fitur **Backup & Restore (Migrasi VM)** (`/radius/backup`) dalam 1 file `.json.gz` portabel lintas VM/APP_KEY (DB Panel, DB FreeRADIUS, file Logo, opsi IP VM baru & push ke MikroTik).
+### Optimasi
+- Penambahan Inertia `prefetch` (cache 30 detik) pada seluruh menu sidebar & kartu akses cepat Dashboard agar perpindahan halaman instan.
+- Caching snapshot NAS (`30d`), statistik Dashboard (`15d`), katalog MikroTik (`5 menit`), serta konfigurasi PHP OPcache di `install.sh`.
+- Pembersihan 5 tabel & kode tidak terpakai (`invoices`, `password_reset_tokens`, `jobs`, `job_batches`, `failed_jobs`) serta penambahan composite index pada `vouchers`, `pppoe_users`, dan `radcheck`.
+### Perbaikan
+- Perbaikan posisi scroll sidebar agar tidak kembali ke atas saat membuka menu bawah (seperti **QR Code Login** & **Backup & Restore**) dan item aktif selalu terlihat utuh.
+- Perbaikan WebSocket **Realtime Reverb** di production belakang Caddy agar browser menyambung ke host/port publik (bukan `127.0.0.1:8080`).
+
+## [1.3.0] - 2026-12-06
+### Fitur Baru
+- Auto-installer `install.sh` untuk **Ubuntu Server & Debian** menggunakan **Caddy Web Server** (dukungan Auto HTTPS Let's Encrypt), PHP 8.3 FPM, MariaDB, FreeRADIUS 3, Reverb, serta pembuatan akun admin interaktif via terminal (`php artisan radius:create-admin`).
+- Auto-reload FreeRADIUS otomatis saat Router/NAS ditambah, diubah, atau dihapus di panel.
+### Perbaikan
+- Blokir penghapusan RADIUS Profile yang masih digunakan oleh voucher Hotspot, user PPPoE, atau `radusergroup`.
+- Penempatan otomatis entry `/radius` MikroTik ke posisi paling atas (`place-before` / `move`).
+- Sinkronisasi `use-radius` Hotspot & PPP AAA sesuai pilihan layanan (`hotspot`, `pppoe`, `both`) dan reset penuh ke pengaturan awal saat router dihapus (dukungan RouterOS v6 & v7).
+
+## [1.2.0] - 2026-12-06
+### Keamanan
+- Proteksi brute-force login 2 lapis (per akun+IP dengan decay progresif & per IP global anti password-spraying) + route throttle.
+- Sanitasi HTML/CSS anti-XSS (`TemplateSanitizer`) pada template editor & cetak voucher, penghapusan inline `<script>` QR, pemblokiran upload SVG, dan HTTP Security Headers middleware.
+### Fitur Baru
+- Fitur **RADIUS Accounting History** (tab Online & History, hapus per baris, dan *Clear History*).
+- Desain ulang halaman **Dashboard** bergaya kartu modern dengan grafik sesi 14 hari & donat statistik akun.
+
+## [1.1.0] - 2026-12-05
+### Fitur Baru
+- Sinkronisasi profil sistem MikroTik otomatis (`rad-hs-*` / `rad-pppoe-*`) saat menambah/menghapus profil maupun router baru, pemilih IP Pool PPPoE, dan dukungan MAC Cookie Hotspot.
+- Cetak voucher dengan **QR Code otomatis ON**, edit user RADIUS, modal responsif (`AppModal`), dropdown custom (`AppSelect`), dan pagination persisten.
+### Optimasi
+- Eliminasi query N+1 dengan `Model::preventLazyLoading`, bulk insert/delete/upsert, lazy code-splitting Vite, dan penambahan index performa database.

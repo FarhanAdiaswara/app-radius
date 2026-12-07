@@ -59,7 +59,7 @@ class MikrotikProfileSyncService
             Cache::forget($cacheKey);
         }
 
-        return Cache::remember($cacheKey, now()->addSeconds(60), function () use ($activeRouters): array {
+        return Cache::remember($cacheKey, now()->addSeconds(300), function () use ($activeRouters): array {
             $hotspotGroups = [];
             $pppGroups = [];
             $ipPools = [];

@@ -233,6 +233,8 @@ const quickActions = computed(() => [
                 <!-- KPI 4: Router NAS & Status DB -->
                 <Link
                     href="/radius/nas"
+                    prefetch
+                    cache-for="30s"
                     class="group air-card p-5 hover:-translate-y-0.5 hover:border-emerald-400/40 transition-all flex flex-col justify-between"
                 >
                     <div class="flex items-start justify-between gap-3">
@@ -473,6 +475,8 @@ const quickActions = computed(() => [
                     v-for="item in quickActions"
                     :key="item.href"
                     :href="item.href"
+                    prefetch
+                    cache-for="30s"
                     class="group air-card px-4 py-3.5 hover:-translate-y-0.5 hover:border-[#562FD6]/30 transition-all flex items-center gap-3"
                 >
                     <div :class="['w-10 h-10 rounded-xl flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform', item.tone]">

@@ -321,12 +321,17 @@ for svc in apache2 nginx; do
     fi
 done
 
-# Allow up to 64MB backup file uploads in PHP-FPM
+# PHP-FPM upload limits & OPcache tuning for fast page transitions
 cat > /etc/php/8.3/fpm/conf.d/99-app-radius.ini <<'EOF'
 upload_max_filesize = 64M
 post_max_size = 64M
 memory_limit = 256M
 max_execution_time = 120
+opcache.enable = 1
+opcache.memory_consumption = 128
+opcache.interned_strings_buffer = 16
+opcache.max_accelerated_files = 10000
+opcache.revalidate_freq = 2
 EOF
 
 systemctl enable --now mariadb
@@ -483,6 +488,13 @@ www-data ALL=(root) NOPASSWD: /usr/bin/systemctl restart freeradius, /bin/system
 EOF
 chmod 440 /etc/sudoers.d/app-radius-freeradius
 visudo -cf /etc/sudoers.d/app-radius-freeradius >/dev/null
+
+# Allow www-data to run ONLY this app's update.sh for one-click web updates
+cat > /etc/sudoers.d/app-radius-updater <<EOF
+www-data ALL=(root) NOPASSWD: /usr/bin/bash ${INSTALL_DIR}/update.sh, /bin/bash ${INSTALL_DIR}/update.sh
+EOF
+chmod 440 /etc/sudoers.d/app-radius-updater
+visudo -cf /etc/sudoers.d/app-radius-updater >/dev/null
 
 log_ok "FreeRADIUS 3 aktif, terhubung ke MariaDB & auto-reload NAS siap."
 

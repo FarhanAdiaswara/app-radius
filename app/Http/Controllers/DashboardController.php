@@ -75,94 +75,130 @@ class DashboardController extends Controller
             ];
         }
 
-        try {
-            $activeRows = Radacct::query()
-                ->active()
-                ->orderByDesc('acctstarttime')
-                ->limit(200)
-                ->get([
-                    'radacctid',
-                    'username',
-                    'nasipaddress',
-                    'framedipaddress',
-                    'callingstationid',
-                    'acctstarttime',
-                    'acctinputoctets',
-                    'acctoutputoctets',
-                    'framedprotocol',
-                    'servicetype',
-                    'nasporttype',
-                    'nasportid',
-                ]);
+        $radiusSnapshot = Cache::remember('radiusops:dashboard:summary', 15, function () use ($routerNameByHost): array {
+            $radiusConnected = true;
+            $radiusError = null;
+            $activeSessionsCount = 0;
+            $activeHotspotCount = 0;
+            $activePppoeCount = 0;
+            $radiusUsersCount = 0;
+            $nasCount = 0;
+            $totalTrafficBytes = 0;
+            $recentSessions = [];
+            $historyRows = [];
 
-            $stats['active_sessions_count'] = $activeRows->count();
-            $stats['radius_users_count'] = Radcheck::query()->where('attribute', 'Cleartext-Password')->count();
-            $stats['nas_count'] = Nas::query()->count();
+            try {
+                $activeRows = Radacct::query()
+                    ->active()
+                    ->orderByDesc('acctstarttime')
+                    ->limit(200)
+                    ->get([
+                        'radacctid',
+                        'username',
+                        'nasipaddress',
+                        'framedipaddress',
+                        'callingstationid',
+                        'acctstarttime',
+                        'acctinputoctets',
+                        'acctoutputoctets',
+                        'framedprotocol',
+                        'servicetype',
+                        'nasporttype',
+                        'nasportid',
+                    ]);
 
-            foreach ($activeRows as $row) {
-                $haystack = strtolower(implode(' ', array_filter([$row->framedprotocol, $row->servicetype, $row->nasporttype, $row->nasportid])));
-                $isPppoe = str_contains($haystack, 'ppp') || str_contains($haystack, 'framed-user');
-                if ($isPppoe) {
-                    $stats['active_pppoe_count']++;
-                } else {
-                    $stats['active_hotspot_count']++;
+                $activeSessionsCount = $activeRows->count();
+                $radiusUsersCount = Radcheck::query()->where('attribute', 'Cleartext-Password')->count();
+                $nasCount = Nas::query()->count();
+
+                foreach ($activeRows as $row) {
+                    $haystack = strtolower(implode(' ', array_filter([$row->framedprotocol, $row->servicetype, $row->nasporttype, $row->nasportid])));
+                    $isPppoe = str_contains($haystack, 'ppp') || str_contains($haystack, 'framed-user');
+                    if ($isPppoe) {
+                        $activePppoeCount++;
+                    } else {
+                        $activeHotspotCount++;
+                    }
+                    $inputOctets = (int) ($row->acctinputoctets ?? 0);
+                    $outputOctets = (int) ($row->acctoutputoctets ?? 0);
+                    $totalTrafficBytes += $inputOctets + $outputOctets;
+
+                    if (count($recentSessions) < 6) {
+                        $nasIp = $row->nasipaddress ?: '-';
+                        $recentSessions[] = [
+                            'id' => $row->radacctid,
+                            'username' => $row->username,
+                            'service_type' => $isPppoe ? 'pppoe' : 'hotspot',
+                            'framed_ip' => $row->framedipaddress ?: '-',
+                            'caller_id' => $row->callingstationid ?: '-',
+                            'nas_ip' => $nasIp,
+                            'nas_name' => $routerNameByHost[$nasIp] ?? $nasIp,
+                            'started_at' => $row->acctstarttime?->toIso8601String(),
+                            'input_octets' => $inputOctets,
+                            'output_octets' => $outputOctets,
+                        ];
+                    }
                 }
-                $inputOctets = (int) ($row->acctinputoctets ?? 0);
-                $outputOctets = (int) ($row->acctoutputoctets ?? 0);
-                $stats['total_traffic_bytes'] += $inputOctets + $outputOctets;
 
-                if (count($recentSessions) < 6) {
-                    $nasIp = $row->nasipaddress ?: '-';
-                    $recentSessions[] = [
-                        'id' => $row->radacctid,
-                        'username' => $row->username,
-                        'service_type' => $isPppoe ? 'pppoe' : 'hotspot',
-                        'framed_ip' => $row->framedipaddress ?: '-',
-                        'caller_id' => $row->callingstationid ?: '-',
-                        'nas_ip' => $nasIp,
-                        'nas_name' => $routerNameByHost[$nasIp] ?? $nasIp,
-                        'started_at' => $row->acctstarttime?->toIso8601String(),
-                        'input_octets' => $inputOctets,
-                        'output_octets' => $outputOctets,
-                    ];
-                }
+                // Populate 14-day session counts via cached SQL aggregation (60s TTL)
+                $since = Carbon::today()->subDays(13)->startOfDay();
+                $historyRows = Cache::remember('radiusops:dashboard:daily_chart:'.$since->format('Y-m-d'), 60, function () use ($since) {
+                    return Radacct::query()
+                        ->selectRaw("
+                            DATE(acctstarttime) as day_key,
+                            COUNT(*) as total_count,
+                            SUM(CASE
+                                WHEN LOWER(COALESCE(framedprotocol, '')) LIKE '%ppp%'
+                                  OR LOWER(COALESCE(servicetype, '')) LIKE '%ppp%'
+                                  OR LOWER(COALESCE(servicetype, '')) LIKE '%framed-user%'
+                                  OR LOWER(COALESCE(nasporttype, '')) LIKE '%ppp%'
+                                  OR LOWER(COALESCE(nasportid, '')) LIKE '%ppp%'
+                                THEN 1 ELSE 0 END) as pppoe_count
+                        ")
+                        ->whereNotNull('acctstarttime')
+                        ->where('acctstarttime', '>=', $since)
+                        ->groupByRaw('DATE(acctstarttime)')
+                        ->get()
+                        ->toArray();
+                });
+            } catch (Throwable $e) {
+                $radiusConnected = false;
+                $radiusError = $e->getMessage();
             }
 
-            // Populate 14-day session counts via cached SQL aggregation (30s TTL)
-            $since = Carbon::today()->subDays(13)->startOfDay();
-            $historyRows = Cache::remember('radiusops:dashboard:daily_chart:'.$since->format('Y-m-d'), 30, function () use ($since) {
-                return Radacct::query()
-                    ->selectRaw("
-                        DATE(acctstarttime) as day_key,
-                        COUNT(*) as total_count,
-                        SUM(CASE
-                            WHEN LOWER(COALESCE(framedprotocol, '')) LIKE '%ppp%'
-                              OR LOWER(COALESCE(servicetype, '')) LIKE '%ppp%'
-                              OR LOWER(COALESCE(servicetype, '')) LIKE '%framed-user%'
-                              OR LOWER(COALESCE(nasporttype, '')) LIKE '%ppp%'
-                              OR LOWER(COALESCE(nasportid, '')) LIKE '%ppp%'
-                            THEN 1 ELSE 0 END) as pppoe_count
-                    ")
-                    ->whereNotNull('acctstarttime')
-                    ->where('acctstarttime', '>=', $since)
-                    ->groupByRaw('DATE(acctstarttime)')
-                    ->get()
-                    ->toArray();
-            });
+            return [
+                'radiusConnected' => $radiusConnected,
+                'radiusError' => $radiusError,
+                'active_sessions_count' => $activeSessionsCount,
+                'active_hotspot_count' => $activeHotspotCount,
+                'active_pppoe_count' => $activePppoeCount,
+                'radius_users_count' => $radiusUsersCount,
+                'nas_count' => $nasCount,
+                'total_traffic_bytes' => $totalTrafficBytes,
+                'recentSessions' => $recentSessions,
+                'historyRows' => $historyRows,
+            ];
+        });
 
-            foreach ($historyRows as $hr) {
-                $dayKey = (string) ($hr['day_key'] ?? '');
-                if (! isset($dailyMap[$dayKey])) {
-                    continue;
-                }
-                $pppoe = (int) ($hr['pppoe_count'] ?? 0);
-                $total = (int) ($hr['total_count'] ?? 0);
-                $dailyMap[$dayKey]['pppoe'] = $pppoe;
-                $dailyMap[$dayKey]['hotspot'] = max(0, $total - $pppoe);
+        $radiusConnected = $radiusSnapshot['radiusConnected'];
+        $radiusError = $radiusSnapshot['radiusError'];
+        $recentSessions = $radiusSnapshot['recentSessions'];
+        $stats['active_sessions_count'] = $radiusSnapshot['active_sessions_count'];
+        $stats['active_hotspot_count'] = $radiusSnapshot['active_hotspot_count'];
+        $stats['active_pppoe_count'] = $radiusSnapshot['active_pppoe_count'];
+        $stats['radius_users_count'] = $radiusSnapshot['radius_users_count'];
+        $stats['nas_count'] = $radiusSnapshot['nas_count'];
+        $stats['total_traffic_bytes'] = $radiusSnapshot['total_traffic_bytes'];
+
+        foreach ($radiusSnapshot['historyRows'] as $hr) {
+            $dayKey = (string) ($hr['day_key'] ?? '');
+            if (! isset($dailyMap[$dayKey])) {
+                continue;
             }
-        } catch (Throwable $e) {
-            $radiusConnected = false;
-            $radiusError = $e->getMessage();
+            $pppoe = (int) ($hr['pppoe_count'] ?? 0);
+            $total = (int) ($hr['total_count'] ?? 0);
+            $dailyMap[$dayKey]['pppoe'] = $pppoe;
+            $dailyMap[$dayKey]['hotspot'] = max(0, $total - $pppoe);
         }
 
         return Inertia::render('Dashboard', [

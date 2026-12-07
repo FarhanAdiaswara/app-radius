@@ -1,10 +1,11 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { Link, router, usePage } from '@inertiajs/vue3';
 import {
     Activity,
     Archive,
     FileCode2,
+    History,
     Image,
     Layers,
     LayoutDashboard,
@@ -39,6 +40,53 @@ const { isDark, toggleTheme } = useTheme();
 const toast = useToast();
 const { confirm } = useConfirm();
 const sidebarOpen = ref(false);
+const sidebarNavRef = ref(null);
+const SIDEBAR_SCROLL_KEY = 'radiusops_sidebar_scroll_top';
+
+const saveSidebarScroll = () => {
+    if (!sidebarNavRef.value) return;
+    try {
+        sessionStorage.setItem(SIDEBAR_SCROLL_KEY, String(sidebarNavRef.value.scrollTop));
+    } catch {
+        // Ignore storage errors
+    }
+};
+
+const syncSidebarScroll = () => {
+    nextTick(() => {
+        const nav = sidebarNavRef.value;
+        if (!nav) return;
+
+        // 1. Restore saved scroll position immediately (no jump to top)
+        try {
+            const saved = Number(sessionStorage.getItem(SIDEBAR_SCROLL_KEY));
+            if (Number.isFinite(saved) && saved > 0) {
+                nav.scrollTop = saved;
+            }
+        } catch {
+            // Ignore
+        }
+
+        // 2. Ensure the active menu item is fully visible with breathing room (never clipped behind bottom card)
+        const activeEl = nav.querySelector('.air-nav-active');
+        if (activeEl) {
+            const navRect = nav.getBoundingClientRect();
+            const elRect = activeEl.getBoundingClientRect();
+            const pad = 44;
+
+            if (elRect.bottom > navRect.bottom - pad) {
+                nav.scrollTop += elRect.bottom - (navRect.bottom - pad);
+            } else if (elRect.top < navRect.top + pad) {
+                nav.scrollTop -= navRect.top + pad - elRect.top;
+            }
+            saveSidebarScroll();
+        }
+    });
+};
+
+onMounted(() => {
+    syncSidebarScroll();
+});
 
 const user = computed(() => page.props.auth?.user || null);
 const currentUrl = computed(() => page.url || '');
@@ -93,9 +141,17 @@ const navGroups = [
             { label: 'Upload Logo', href: '/radius/logos', icon: Image },
             { label: 'QR Code Login', href: '/radius/qr', icon: QrCode },
             { label: 'Backup & Restore', href: '/radius/backup', icon: Archive },
+            { label: 'Changelog & Update', href: '/radius/updates', icon: History },
         ],
     },
 ];
+
+watch(
+    () => page.url,
+    () => {
+        syncSidebarScroll();
+    }
+);
 
 const isLinkActive = (href) => {
     if (href === '/radius/users') {
@@ -147,8 +203,12 @@ const isLinkActive = (href) => {
                 </button>
             </div>
 
-            <!-- Navigation with Airnow Curved-Out Active Pill (no visible scrollbar) -->
-            <nav class="no-scrollbar flex-1 overflow-y-auto overflow-x-hidden px-3.5 lg:pl-4 lg:pr-0 py-1.5 space-y-4">
+            <!-- Navigation with Airnow Curved-Out Active Pill (preserves scroll & keeps active item visible) -->
+            <nav
+                ref="sidebarNavRef"
+                @scroll.passive="saveSidebarScroll"
+                class="no-scrollbar flex-1 overflow-y-auto overflow-x-hidden px-3.5 lg:pl-4 lg:pr-0 py-1.5 space-y-4"
+            >
                 <div v-for="group in navGroups" :key="group.label">
                     <p class="px-3 mb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-indigo-200/60">
                         {{ group.label }}
@@ -158,7 +218,9 @@ const isLinkActive = (href) => {
                             v-for="item in group.items"
                             :key="item.href"
                             :href="item.href"
-                            @click="sidebarOpen = false"
+                            prefetch
+                            cache-for="30s"
+                            @click="saveSidebarScroll(); sidebarOpen = false"
                             :class="[
                                 'group flex items-center gap-3 px-4 py-2 text-[13px] transition-all',
                                 isLinkActive(item.href)

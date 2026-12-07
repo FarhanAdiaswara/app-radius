@@ -112,7 +112,7 @@ class NasController extends Controller
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:120'],
-            'host' => ['required', 'string', 'max:255'],
+            'host' => ['required', 'string', 'max:255', 'regex:/^[A-Za-z0-9][A-Za-z0-9.:-]*$/'],
             'port' => ['required', 'integer', 'min:1', 'max:65535'],
             'username' => ['required', 'string', 'max:120'],
             'password' => ['required', 'string', 'max:255'],
@@ -124,7 +124,7 @@ class NasController extends Controller
             'description' => ['nullable', 'string', 'max:255'],
             'is_active' => ['boolean'],
             'configure_mikrotik_radius' => ['boolean'],
-            'radius_server_ip' => ['nullable', 'string', 'max:128'],
+            'radius_server_ip' => ['nullable', 'string', 'max:128', 'regex:/^[A-Za-z0-9][A-Za-z0-9.:-]*$/'],
         ]);
 
         $configureMikrotik = (bool) ($validated['configure_mikrotik_radius'] ?? false);
@@ -163,7 +163,7 @@ class NasController extends Controller
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:120'],
-            'host' => ['required', 'string', 'max:255'],
+            'host' => ['required', 'string', 'max:255', 'regex:/^[A-Za-z0-9][A-Za-z0-9.:-]*$/'],
             'port' => ['required', 'integer', 'min:1', 'max:65535'],
             'username' => ['required', 'string', 'max:120'],
             'password' => ['nullable', 'string', 'max:255'],
@@ -175,7 +175,7 @@ class NasController extends Controller
             'description' => ['nullable', 'string', 'max:255'],
             'is_active' => ['boolean'],
             'configure_mikrotik_radius' => ['boolean'],
-            'radius_server_ip' => ['nullable', 'string', 'max:128'],
+            'radius_server_ip' => ['nullable', 'string', 'max:128', 'regex:/^[A-Za-z0-9][A-Za-z0-9.:-]*$/'],
         ]);
 
         $oldHost = $router->host;
@@ -206,6 +206,7 @@ class NasController extends Controller
         }
 
         $router->update($updateData);
+        $this->profileSync->clearRouterBackoff($router);
 
         return $this->syncAfterSave(
             router: $router->fresh(),

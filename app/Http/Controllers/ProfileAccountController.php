@@ -87,6 +87,8 @@ class ProfileAccountController extends Controller
             'password' => Hash::make($validated['password']),
         ]);
 
+        $request->session()->regenerate();
+
         return redirect()
             ->route('profile.edit')
             ->with('success', 'Password login berhasil diperbarui.');

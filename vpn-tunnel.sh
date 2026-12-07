@@ -99,17 +99,39 @@ cmd_apply() {
         exit 1
     fi
 
-    # Parse JSON safely via python3
+    # Parse & strictly validate JSON safely via python3 (defense-in-depth against config/systemd injection)
     eval "$(python3 - "$cfg_file" <<'PYEOF'
-import json, shlex, sys
+import json, re, shlex, sys
 data = json.loads(open(sys.argv[1], encoding="utf-8").read())
-for k in [
+
+def clean(k):
+    v = "" if data.get(k) is None else str(data.get(k))
+    if "\n" in v or "\r" in v or "\x00" in v:
+        raise SystemExit(f"Invalid control character in {k}")
+    return v.strip()
+
+vals = {k: clean(k) for k in [
     "vm_protocol", "public_host", "subnet", "hub_vpn_ip", "server_vpn_ip",
     "cidr_prefix", "wg_interface", "wg_port", "chr_wg_public_key",
     "server_wg_private_key", "server_ppp_username", "server_ppp_password",
     "l2tp_ipsec_secret"
-]:
-    val = "" if data.get(k) is None else str(data.get(k))
+]}
+
+if vals["vm_protocol"] not in ("wireguard", "sstp", "l2tp"):
+    raise SystemExit("Invalid vm_protocol")
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,254}", vals["public_host"]):
+    raise SystemExit("Invalid public_host")
+if not re.fullmatch(r"[0-9.]+/[0-9]{1,2}", vals["subnet"]):
+    raise SystemExit("Invalid subnet")
+for ipk in ("hub_vpn_ip", "server_vpn_ip"):
+    if not re.fullmatch(r"[0-9.]+", vals[ipk]):
+        raise SystemExit(f"Invalid {ipk}")
+if vals["wg_port"] and not vals["wg_port"].isdigit():
+    raise SystemExit("Invalid wg_port")
+if vals["server_ppp_username"] and not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", vals["server_ppp_username"]):
+    raise SystemExit("Invalid server_ppp_username")
+
+for k, val in vals.items():
     print(f"VPN_{k.upper()}={shlex.quote(val)}")
 PYEOF
     )"

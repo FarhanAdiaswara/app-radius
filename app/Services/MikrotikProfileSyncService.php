@@ -59,7 +59,7 @@ class MikrotikProfileSyncService
             Cache::forget($cacheKey);
         }
 
-        return Cache::remember($cacheKey, now()->addSeconds(300), function () use ($activeRouters): array {
+        return Cache::remember($cacheKey, now()->addSeconds(300), function () use ($activeRouters, $forceRefresh): array {
             $hotspotGroups = [];
             $pppGroups = [];
             $ipPools = [];
@@ -69,8 +69,15 @@ class MikrotikProfileSyncService
             $connected = false;
 
             foreach ($activeRouters as $router) {
+                if (! $forceRefresh && $this->isRouterBackedOff($router)) {
+                    continue;
+                }
+
                 try {
                     $service = MikrotikService::fromRouter($router, maxTimeout: 2);
+                    // Connect ONCE up front so an offline router never triggers 3 consecutive TCP timeouts
+                    $service->client();
+                    $this->clearRouterBackoff($router);
 
                     try {
                         foreach ($service->getHotspotUserProfiles() as $mp) {
@@ -111,6 +118,7 @@ class MikrotikProfileSyncService
                         // Non-fatal
                     }
                 } catch (Throwable) {
+                    $this->markRouterDown($router);
                     // Continue checking remaining routers
                 }
             }
@@ -200,6 +208,8 @@ class MikrotikProfileSyncService
 
         try {
             $mt = $this->makeClientService($router);
+            $mt->client();
+            $this->clearRouterBackoff($router);
 
             if ($hsPackages->isNotEmpty()) {
                 $existingHsNames = array_fill_keys(
@@ -269,6 +279,8 @@ class MikrotikProfileSyncService
                 'error' => null,
             ];
         } catch (Throwable $e) {
+            $this->markRouterDown($router);
+
             return [
                 'checked' => $checked,
                 'created' => $created,
@@ -291,6 +303,8 @@ class MikrotikProfileSyncService
 
         try {
             $mt = $this->makeClientService($router);
+            $mt->client();
+            $this->clearRouterBackoff($router);
             $client = $mt->client();
 
             // 1. Remove Hotspot User Profiles prefixed with rad-hs-
@@ -333,6 +347,21 @@ class MikrotikProfileSyncService
         } catch (Throwable $e) {
             return ['deleted' => $deleted, 'error' => $e->getMessage()];
         }
+    }
+
+    public function isRouterBackedOff(Router $router): bool
+    {
+        return Cache::has("radiusops:mt:down:{$router->id}");
+    }
+
+    public function markRouterDown(Router $router, int $ttlSeconds = 20): void
+    {
+        Cache::put("radiusops:mt:down:{$router->id}", true, $ttlSeconds);
+    }
+
+    public function clearRouterBackoff(Router $router): void
+    {
+        Cache::forget("radiusops:mt:down:{$router->id}");
     }
 
     private function makeClientService(Router $router): MikrotikService

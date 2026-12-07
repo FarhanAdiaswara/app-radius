@@ -154,14 +154,6 @@ class VpnController extends Controller
             } catch (Throwable) {
                 $nextVpnIp = '10.99.0.10';
             }
-
-            foreach (array_keys($nextPorts) as $preset) {
-                try {
-                    $nextPorts[$preset] = $this->vpnService->nextAvailablePublicPort($hub, $preset, 'tcp');
-                } catch (Throwable) {
-                }
-            }
-            $nextNatApiPort = $nextPorts['api'];
         }
 
         return Inertia::render('Radius/VpnTunnel', [
@@ -170,8 +162,6 @@ class VpnController extends Controller
             'remotePeers' => $remotePeersData,
             'portForwards' => $portForwardsData,
             'nextVpnIp' => $nextVpnIp,
-            'nextNatApiPort' => $nextNatApiPort,
-            'nextPorts' => $nextPorts,
             'vmStatus' => $this->vpnService->getVmStatus($hub),
             'canManageVmVpn' => $this->vpnService->canManageVmVpn(),
             'isLinux' => PHP_OS_FAMILY === 'Linux',
@@ -189,19 +179,19 @@ class VpnController extends Controller
 
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:120'],
-            'public_host' => ['required', 'string', 'max:255'],
+            'public_host' => ['required', 'string', 'max:255', 'regex:/^[A-Za-z0-9][A-Za-z0-9.:-]*$/'],
             'api_port' => ['required', 'integer', 'min:1', 'max:65535'],
             'api_username' => ['required', 'string', 'max:120'],
             'api_password' => [$existing ? 'nullable' : 'required', 'string', 'max:255'],
             'api_use_ssl' => ['boolean'],
             'vm_protocol' => ['required', 'in:wireguard,sstp,l2tp'],
-            'subnet' => ['required', 'string', 'regex:/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/'],
+            'subnet' => ['required', 'string', 'regex:/^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\/(?:[89]|[12]\d|30)$/'],
             'hub_vpn_ip' => ['required', 'ip'],
             'server_vpn_ip' => ['required', 'ip', 'different:hub_vpn_ip'],
             'wg_interface' => ['required', 'string', 'max:32', 'regex:/^[A-Za-z0-9_-]+$/'],
             'wg_port' => ['required', 'integer', 'min:1', 'max:65535'],
             'ppp_profile' => ['required', 'string', 'max:64', 'regex:/^[A-Za-z0-9._-]+$/'],
-            'l2tp_ipsec_secret' => ['nullable', 'string', 'max:120'],
+            'l2tp_ipsec_secret' => ['nullable', 'string', 'max:120', 'regex:/^[^\r\n]+$/'],
             'server_ppp_username' => ['required', 'string', 'max:120', 'regex:/^[A-Za-z0-9._-]+$/'],
             'sync_chr' => ['boolean'],
         ]);
@@ -329,7 +319,7 @@ class VpnController extends Controller
 
         return response()->json([
             'ok' => true,
-            'status' => $this->vpnService->getVmStatus($hub),
+            'status' => $this->vpnService->getVmStatus($hub, fresh: true),
         ]);
     }
 

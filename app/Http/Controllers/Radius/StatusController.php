@@ -55,13 +55,15 @@ class StatusController extends Controller
      */
     public function publicStatus(Request $request): HttpResponse|JsonResponse
     {
-        $username = trim((string) $request->query('name', ''));
-        $source = strtolower(trim((string) $request->query('source', 'auto')));
+        $username = mb_substr(trim((string) $request->query('name', '')), 0, 128);
+        $rawSource = strtolower(trim((string) $request->query('source', 'auto')));
+        $source = $rawSource === 'radius' ? 'radius' : 'auto';
         $format = strtolower(trim((string) $request->query('format', 'html')));
-        $routerId = $request->integer('router_id') ?: null;
-        $theme = strtolower(trim((string) $request->query('theme', 'light')));
+        $rawTheme = strtolower(trim((string) $request->query('theme', 'light')));
+        $theme = in_array($rawTheme, ['light', 'dark', 'transparent'], true) ? $rawTheme : 'light';
 
-        $data = $this->statusService->lookup($username, $routerId, $source);
+        // Public unauthenticated requests query FreeRADIUS + local vouchers only (no unauthenticated MikroTik API fan-out)
+        $data = $this->statusService->lookup($username, null, $source, allowMikrotikFallback: false);
 
         if ($format === 'json' || $request->expectsJson()) {
             return response()

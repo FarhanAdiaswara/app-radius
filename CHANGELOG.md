@@ -1,5 +1,15 @@
 # Changelog — RadiusOps (app-radius)
 
+## [1.6.3] - 2026-12-07
+### Keamanan
+- Pengetatan validasi `public_host` & `subnet` pada konfigurasi **VPN Hub CHR** (`VpnController`) dan parser JSON di `vpn-tunnel.sh` untuk mencegah injeksi baris konfigurasi WireGuard / systemd.
+- Proteksi **CSV Formula Injection** pada ekspor CSV Voucher Hotspot & Pelanggan PPPoE.
+- Pengetatan endpoint publik `/status` agar permintaan tanpa login tidak dapat memicu scan API MikroTik (*DoS amplification*), validasi ketat `host` / `radius_server_ip` di Router & NAS, serta regenerasi sesi saat admin mengganti password.
+### Optimasi
+- Caching status tunnel VM (`15d`) & pengecekan izin sudoers (`5 menit`) serta penghapusan 10 query port tak terpakai di `/radius/vpn` — waktu muat halaman VPN Hub turun dari ~2 detik menjadi instan (<30 ms).
+- Perbaikan **MikroTik Offline Circuit-Breaker** (`MikrotikProfileSyncService`): koneksi ke router yang sedang offline kini hanya dicoba 1× (bukan 3× berturut-turut) dan di-backoff sementara 20 detik, serta pengetatan timeout koneksi `radius` DB (2 detik) agar halaman profil/NAS tetap responsif walau ada router cabang sedang mati.
+- Jeda otomatis background polling VPN saat tab browser tidak aktif (`document.hidden`).
+
 ## [1.6.2] - 2026-12-07
 ### Penyempurnaan
 - **Script MikroTik Cabang Bersih & Auto-Push Profil by System**: Blok pembuatan profil (`# 4. Otomatis buat Profile...`) dihapus dari script copy-paste agar script fokus ke VPN + RADIUS saja. Begitu VPN cabang aktif setelah script di-paste, sistem otomatis mendeteksi koneksi via API (live watcher di panel + background scheduler `vpn:sync-pending-profiles` tiap menit) lalu langsung melakukan push seluruh profil Hotspot/PPPoE secara otomatis.

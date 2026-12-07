@@ -21,7 +21,7 @@ class RadiusStatusService
      *
      * @return array<string, mixed>
      */
-    public function lookup(string $username, ?int $routerId = null, string $source = 'auto'): array
+    public function lookup(string $username, ?int $routerId = null, string $source = 'auto', bool $allowMikrotikFallback = true): array
     {
         $uname = trim($username);
 
@@ -62,8 +62,8 @@ class RadiusStatusService
             $result['error'] = $radiusResult['error'];
         }
 
-        // 2. Fallback / explicit Local MikroTik Hotspot lookup (supports specific router OR auto-scan all active routers)
-        if ($source !== 'radius') {
+        // 2. Fallback / explicit Local MikroTik Hotspot lookup (only when allowed — disabled on public /status to prevent unauthenticated MikroTik API DoS)
+        if ($allowMikrotikFallback && $source !== 'radius') {
             $routers = $routerId
                 ? Router::query()->whereKey($routerId)->get()
                 : Router::query()->where('is_active', true)->orderBy('id')->get();

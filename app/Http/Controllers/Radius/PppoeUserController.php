@@ -307,20 +307,30 @@ class PppoeUserController extends Controller
             foreach ($rows as $idx => $u) {
                 fputcsv($out, [
                     $idx + 1,
-                    $u->customer_name,
-                    $u->username,
-                    $u->password,
-                    $u->profile,
-                    $u->static_ip ?: 'Pool',
-                    $u->caller_id ?: '-',
+                    $this->csvSafe($u->customer_name),
+                    $this->csvSafe($u->username),
+                    $this->csvSafe($u->password),
+                    $this->csvSafe($u->profile),
+                    $this->csvSafe($u->static_ip ?: 'Pool'),
+                    $this->csvSafe($u->caller_id ?: '-'),
                     $u->is_active ? 'Aktif' : 'Isolir',
-                    $u->notes ?: '-',
+                    $this->csvSafe($u->notes ?: '-'),
                 ]);
             }
             fclose($out);
         }, $filename, [
             'Content-Type' => 'text/csv; charset=UTF-8',
         ]);
+    }
+
+    private function csvSafe(?string $value): string
+    {
+        $str = (string) ($value ?? '');
+        if ($str !== '' && in_array($str[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+            return "'".$str;
+        }
+
+        return $str;
     }
 
     /**

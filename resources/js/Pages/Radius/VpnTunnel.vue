@@ -710,7 +710,7 @@ const closeScriptModal = () => {
 
 onMounted(() => {
     pendingPollTimer = setInterval(async () => {
-        if (pendingPollBusy || showScriptModal.value) return;
+        if (document.hidden || pendingPollBusy || showScriptModal.value) return;
         const pending = props.peers.filter((p) => p.in_nas && !p.profiles_synced && p.is_active);
         if (pending.length === 0) return;
 

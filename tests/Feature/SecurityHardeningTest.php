@@ -145,4 +145,52 @@ class SecurityHardeningTest extends TestCase
         $statusRes->assertHeader('X-Content-Type-Options', 'nosniff');
         $statusRes->assertHeaderMissing('X-Frame-Options');
     }
+
+    public function test_vpn_hub_rejects_injected_public_host_and_invalid_subnet(): void
+    {
+        $admin = User::factory()->create(['is_active' => true]);
+
+        $res = $this->actingAs($admin)->post('/radius/vpn/hub', [
+            'name' => 'CHR-Inject',
+            'public_host' => "vpn.test.id\nPostUp=/bin/sh",
+            'api_port' => 8728,
+            'api_username' => 'admin',
+            'api_password' => 'secret',
+            'vm_protocol' => 'wireguard',
+            'subnet' => '10.99.0.0/99',
+            'hub_vpn_ip' => '10.99.0.1',
+            'server_vpn_ip' => '10.99.0.2',
+            'wg_interface' => 'wg-radiusops',
+            'wg_port' => 51820,
+            'ppp_profile' => 'vpn-radiusops',
+            'server_ppp_username' => 'radiusops-server',
+            'sync_chr' => false,
+        ]);
+
+        $res->assertSessionHasErrors(['public_host', 'subnet']);
+    }
+
+    public function test_csv_exports_neutralize_spreadsheet_formula_injection(): void
+    {
+        $admin = User::factory()->create(['is_active' => true]);
+
+        Voucher::create([
+            'batch_code' => 'BATCH-SEC',
+            'username' => 'USR01',
+            'password' => 'USR01',
+            'user_mode' => 'vc',
+            'profile' => '5M',
+            'validity' => '1d',
+            'price' => 5000,
+            'comment' => '=cmd|"/C calc"!A0',
+            'synced_to_radius' => false,
+        ]);
+
+        $res = $this->actingAs($admin)->get('/radius/users/export-csv');
+        $res->assertOk();
+        $csv = $res->streamedContent();
+
+        $this->assertStringContainsString("'=cmd|", $csv);
+        $this->assertStringNotContainsString(',"=cmd|', $csv);
+    }
 }

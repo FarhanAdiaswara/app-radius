@@ -80,7 +80,7 @@ return [
             'engine' => null,
             'options' => extension_loaded('pdo_mysql') ? array_filter([
                 (defined('Pdo\Mysql::ATTR_SSL_CA') ? Mysql::ATTR_SSL_CA : PDO::MYSQL_ATTR_SSL_CA) => env('RADIUS_MYSQL_ATTR_SSL_CA'),
-                PDO::ATTR_TIMEOUT => (int) env('RADIUS_DB_TIMEOUT', 4),
+                PDO::ATTR_TIMEOUT => (int) env('RADIUS_DB_TIMEOUT', 2),
             ]) : [],
         ],
 

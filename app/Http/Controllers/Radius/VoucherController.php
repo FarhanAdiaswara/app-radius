@@ -781,20 +781,30 @@ class VoucherController extends Controller
             foreach ($rows as $idx => $v) {
                 fputcsv($out, [
                     $idx + 1,
-                    $v->username,
-                    $v->password,
-                    $v->profile,
-                    $v->validity,
-                    $v->rate_limit,
+                    $this->csvSafe($v->username),
+                    $this->csvSafe($v->password),
+                    $this->csvSafe($v->profile),
+                    $this->csvSafe($v->validity),
+                    $this->csvSafe($v->rate_limit),
                     $v->price,
-                    $v->batch_code,
-                    $v->comment,
+                    $this->csvSafe($v->batch_code),
+                    $this->csvSafe($v->comment),
                 ]);
             }
             fclose($out);
         }, $filename, [
             'Content-Type' => 'text/csv; charset=UTF-8',
         ]);
+    }
+
+    private function csvSafe(?string $value): string
+    {
+        $str = (string) ($value ?? '');
+        if ($str !== '' && in_array($str[0], ['=', '+', '-', '@', "\t", "\r"], true)) {
+            return "'".$str;
+        }
+
+        return $str;
     }
 
     public function syncRadius(Request $request): RedirectResponse

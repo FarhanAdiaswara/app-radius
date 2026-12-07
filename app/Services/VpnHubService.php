@@ -1080,6 +1080,7 @@ class VpnHubService
             $decoded = json_decode(trim($res->output()), true);
             if ($res->successful() && is_array($decoded) && ! empty($decoded['ok'])) {
                 $hub->update(['vm_connected_at' => now(), 'last_error' => null]);
+                $this->forgetVmStatusCache($hub);
 
                 return $decoded;
             }
@@ -1114,6 +1115,7 @@ class VpnHubService
         $res = Process::timeout(15)->run(['sudo', '-n', $bash, $script, 'disconnect', $iface]);
         if ($hub) {
             $hub->update(['vm_connected_at' => null]);
+            $this->forgetVmStatusCache($hub);
         }
 
         $decoded = json_decode(trim($res->output()), true);
@@ -1126,12 +1128,20 @@ class VpnHubService
         ];
     }
 
+    public function forgetVmStatusCache(?VpnHub $hub = null): void
+    {
+        if ($hub) {
+            Cache::forget("radiusops:vpn:vm_status:{$hub->id}");
+        }
+    }
+
     /**
      * Check live tunnel status on the VM (interface IP, ping to CHR hub, handshake).
+     * Cached for 15s by default so /radius/vpn loads and Inertia prefetches stay instant.
      *
      * @return array<string, mixed>
      */
-    public function getVmStatus(?VpnHub $hub): array
+    public function getVmStatus(?VpnHub $hub, bool $fresh = false): array
     {
         $default = [
             'connected' => false,
@@ -1146,29 +1156,36 @@ class VpnHubService
             return $default;
         }
 
-        $script = base_path('vpn-tunnel.sh');
-        if (! is_file($script)) {
-            return $default;
+        $cacheKey = "radiusops:vpn:vm_status:{$hub->id}";
+        if ($fresh) {
+            Cache::forget($cacheKey);
         }
 
-        $bash = is_executable('/usr/bin/bash') ? '/usr/bin/bash' : '/bin/bash';
-        $iface = $hub->wg_interface ?: 'wg-radiusops';
-
-        try {
-            $cmd = $this->canManageVmVpn()
-                ? ['sudo', '-n', $bash, $script, 'status', $iface, (string) $hub->hub_vpn_ip, (string) $hub->vm_protocol]
-                : [$bash, $script, 'status', $iface, (string) $hub->hub_vpn_ip, (string) $hub->vm_protocol];
-
-            $res = Process::timeout(6)->run($cmd);
-            $decoded = json_decode(trim($res->output()), true);
-            if ($res->successful() && is_array($decoded)) {
-                return array_merge($default, $decoded);
+        return Cache::remember($cacheKey, 15, function () use ($hub, $default): array {
+            $script = base_path('vpn-tunnel.sh');
+            if (! is_file($script)) {
+                return $default;
             }
-        } catch (Throwable) {
-            // Non-fatal
-        }
 
-        return $default;
+            $bash = is_executable('/usr/bin/bash') ? '/usr/bin/bash' : '/bin/bash';
+            $iface = $hub->wg_interface ?: 'wg-radiusops';
+
+            try {
+                $cmd = $this->canManageVmVpn()
+                    ? ['sudo', '-n', $bash, $script, 'status', $iface, (string) $hub->hub_vpn_ip, (string) $hub->vm_protocol]
+                    : [$bash, $script, 'status', $iface, (string) $hub->hub_vpn_ip, (string) $hub->vm_protocol];
+
+                $res = Process::timeout(6)->run($cmd);
+                $decoded = json_decode(trim($res->output()), true);
+                if ($res->successful() && is_array($decoded)) {
+                    return array_merge($default, $decoded);
+                }
+            } catch (Throwable) {
+                // Non-fatal
+            }
+
+            return $default;
+        });
     }
 
     public function canManageVmVpn(): bool
@@ -1177,20 +1194,22 @@ class VpnHubService
             return false;
         }
 
-        $script = base_path('vpn-tunnel.sh');
-        if (! is_file($script)) {
-            return false;
-        }
-
-        try {
-            $list = Process::timeout(3)->run(['sudo', '-n', '-l']);
-            if ($list->successful() && str_contains($list->output(), $script)) {
-                return true;
+        return (bool) Cache::remember('radiusops:vpn:can_manage_vm', 300, function (): bool {
+            $script = base_path('vpn-tunnel.sh');
+            if (! is_file($script)) {
+                return false;
             }
-        } catch (Throwable) {
-        }
 
-        return false;
+            try {
+                $list = Process::timeout(3)->run(['sudo', '-n', '-l']);
+                if ($list->successful() && str_contains($list->output(), $script)) {
+                    return true;
+                }
+            } catch (Throwable) {
+            }
+
+            return false;
+        });
     }
 
     private function chrMikrotikService(VpnHub $hub): MikrotikService

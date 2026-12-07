@@ -11,6 +11,7 @@ use App\Services\MikrotikService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Process;
 use Inertia\Inertia;
 use Inertia\Response;
 use Throwable;
@@ -210,15 +211,21 @@ class NasController extends Controller
         // 1. Clean up system-managed profiles (rad-hs-* / rad-pppoe-*) on MikroTik before deleting router
         $cleanup = $this->profileSync->cleanupSystemProfilesFromRouter($router);
 
-        // 2. Remove matching FreeRADIUS `nas` entry
+        // 2. Remove matching FreeRADIUS `nas` entry & reload FreeRADIUS
+        $nasDeleted = false;
         try {
             Nas::query()->where('nasname', $host)->delete();
+            $nasDeleted = true;
         } catch (Throwable) {
             // Non-fatal if RADIUS DB is offline
         }
 
         $router->delete();
         $this->profileSync->forgetCatalogCache();
+
+        if ($nasDeleted) {
+            $this->reloadFreeRadius();
+        }
 
         $deletedNote = $cleanup['deleted'] > 0
             ? " & {$cleanup['deleted']} profil sistem (rad-hs-*/rad-pppoe-*) dihapus dari MikroTik"
@@ -303,10 +310,19 @@ class NasController extends Controller
     {
         try {
             $this->upsertNasRecord($router);
+            $reload = $this->reloadFreeRadius();
+
+            if (! empty($reload['warning'])) {
+                return redirect()
+                    ->route('radius.nas')
+                    ->with('warning', "Router \"{$router->name}\" ({$router->host}) tersinkron ke tabel NAS, namun {$reload['warning']}.");
+            }
+
+            $suffix = $reload['reloaded'] ? ' & FreeRADIUS otomatis di-reload' : '';
 
             return redirect()
                 ->route('radius.nas')
-                ->with('success', "Router \"{$router->name}\" ({$router->host}) berhasil disinkronkan ke tabel NAS FreeRADIUS.");
+                ->with('success', "Router \"{$router->name}\" ({$router->host}) berhasil disinkronkan ke tabel NAS FreeRADIUS{$suffix}.");
         } catch (Throwable $e) {
             return redirect()
                 ->route('radius.nas')
@@ -324,15 +340,26 @@ class NasController extends Controller
         $warnings = [];
         $notes = [];
 
-        // 1. Sync to FreeRADIUS `nas` table
+        // 1. Sync to FreeRADIUS `nas` table & reload FreeRADIUS daemon so new/updated NAS IP is accepted immediately
+        $nasSynced = false;
         try {
             if ($oldHost && $oldHost !== $router->host) {
                 Nas::query()->where('nasname', $oldHost)->delete();
             }
             $this->upsertNasRecord($router);
             $notes[] = 'tersinkron ke tabel NAS FreeRADIUS';
+            $nasSynced = true;
         } catch (Throwable $e) {
             $warnings[] = 'tabel NAS FreeRADIUS gagal disinkronkan ('.$e->getMessage().')';
+        }
+
+        if ($nasSynced) {
+            $reload = $this->reloadFreeRadius();
+            if ($reload['reloaded']) {
+                $notes[] = 'FreeRADIUS otomatis di-reload';
+            } elseif (! empty($reload['warning'])) {
+                $warnings[] = $reload['warning'];
+            }
         }
 
         // 2. Optionally push /radius entry to MikroTik via RouterOS API
@@ -390,5 +417,41 @@ class NasController extends Controller
                 'description' => $router->description ?: $router->name,
             ]
         );
+    }
+
+    /**
+     * Restart FreeRADIUS so changes in the SQL `nas` table take effect immediately.
+     *
+     * @return array{reloaded: bool, warning: ?string}
+     */
+    private function reloadFreeRadius(): array
+    {
+        if (
+            PHP_OS_FAMILY !== 'Linux'
+            || app()->runningUnitTests()
+            || ! config('services.freeradius.auto_reload', false)
+        ) {
+            return ['reloaded' => false, 'warning' => null];
+        }
+
+        $systemctl = is_executable('/usr/bin/systemctl') ? '/usr/bin/systemctl' : '/bin/systemctl';
+
+        try {
+            $result = Process::timeout(5)->run(['sudo', '-n', $systemctl, 'restart', 'freeradius']);
+
+            if ($result->successful()) {
+                return ['reloaded' => true, 'warning' => null];
+            }
+
+            return [
+                'reloaded' => false,
+                'warning' => 'FreeRADIUS belum otomatis di-reload (jalankan: sudo systemctl restart freeradius)',
+            ];
+        } catch (Throwable) {
+            return [
+                'reloaded' => false,
+                'warning' => 'FreeRADIUS belum otomatis di-reload (jalankan: sudo systemctl restart freeradius)',
+            ];
+        }
     }
 }

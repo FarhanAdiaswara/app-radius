@@ -35,4 +35,8 @@ return [
         ],
     ],
 
+    'freeradius' => [
+        'auto_reload' => (bool) env('RADIUS_AUTO_RELOAD', false),
+    ],
+
 ];

@@ -231,7 +231,7 @@ log_section "2/9 Memperbarui Repository & Paket Dasar"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y \
-    curl wget git unzip ca-certificates gnupg lsb-release \
+    curl wget git unzip sudo ca-certificates gnupg lsb-release \
     apt-transport-https debian-keyring debian-archive-keyring \
     openssl python3 cron
 
@@ -462,7 +462,15 @@ rm -f /tmp/freeradius-check.log
 
 systemctl enable freeradius
 systemctl restart freeradius
-log_ok "FreeRADIUS 3 aktif dan terhubung ke MariaDB."
+
+# Allow www-data to restart ONLY freeradius when NAS routers are added/updated/deleted from the panel
+cat > /etc/sudoers.d/app-radius-freeradius <<'EOF'
+www-data ALL=(root) NOPASSWD: /usr/bin/systemctl restart freeradius, /bin/systemctl restart freeradius
+EOF
+chmod 440 /etc/sudoers.d/app-radius-freeradius
+visudo -cf /etc/sudoers.d/app-radius-freeradius >/dev/null
+
+log_ok "FreeRADIUS 3 aktif, terhubung ke MariaDB & auto-reload NAS siap."
 
 # ==============================================================================
 # 6. Clone & Install Laravel Panel (app-radius)
@@ -524,6 +532,7 @@ RADIUS_DB_DATABASE=${RAD_DB_NAME}
 RADIUS_DB_USERNAME=${RAD_DB_USER}
 RADIUS_DB_PASSWORD=${RAD_DB_PASS}
 RADIUS_DB_TIMEOUT=4
+RADIUS_AUTO_RELOAD=true
 
 SESSION_DRIVER=database
 SESSION_LIFETIME=120

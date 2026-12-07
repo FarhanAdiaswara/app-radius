@@ -631,8 +631,14 @@ const serviceTypeOptions = [
                                     <code class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">/radius</code>
                                     <span>+</span>
                                     <code class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">CoA</code>
-                                    <span>+</span>
-                                    <code class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">Hotspot use-radius</code>
+                                    <template v-if="form.service_type === 'hotspot' || form.service_type === 'both'">
+                                        <span>+</span>
+                                        <code class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">Hotspot use-radius</code>
+                                    </template>
+                                    <template v-if="form.service_type === 'pppoe' || form.service_type === 'both'">
+                                        <span>+</span>
+                                        <code class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">PPPoE use-radius</code>
+                                    </template>
                                 </div>
                             </div>
                         </label>

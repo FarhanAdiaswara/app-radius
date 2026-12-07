@@ -421,13 +421,18 @@ class MikrotikService
                 ->equal('port', (string) max(1, $coaPort))
         )->read();
 
-        // 3. Enable use-radius=yes on Hotspot Server Profiles if requested
+        // 3. Synchronize Hotspot Server Profiles use-radius based on selected service_type
         $hotspotProfilesUpdated = 0;
-        if ($enableHotspotRadius && in_array($serviceType, ['hotspot', 'both'], true)) {
-            $hsProfiles = $client->query(new Query('/ip/hotspot/profile/print'))->read();
-            if (is_array($hsProfiles)) {
-                foreach ($hsProfiles as $hp) {
-                    if (empty($hp['.id']) || ($hp['name'] ?? '') === 'default') {
+        $hotspotProfilesDisabled = 0;
+        $wantHotspot = $enableHotspotRadius && in_array($serviceType, ['hotspot', 'both'], true);
+        $hsProfiles = $client->query(new Query('/ip/hotspot/profile/print'))->read();
+        if (is_array($hsProfiles)) {
+            foreach ($hsProfiles as $hp) {
+                if (! is_array($hp) || empty($hp['.id'])) {
+                    continue;
+                }
+                if ($wantHotspot) {
+                    if (($hp['name'] ?? '') === 'default') {
                         continue;
                     }
                     $client->query(
@@ -436,20 +441,44 @@ class MikrotikService
                             ->equal('use-radius', 'yes')
                     )->read();
                     $hotspotProfilesUpdated++;
+                } else {
+                    $useRadius = strtolower((string) ($hp['use-radius'] ?? ''));
+                    if ($useRadius === 'yes' || $useRadius === 'true') {
+                        $client->query(
+                            (new Query('/ip/hotspot/profile/set'))
+                                ->equal('.id', $hp['.id'])
+                                ->equal('use-radius', 'no')
+                        )->read();
+                        $hotspotProfilesDisabled++;
+                    }
                 }
             }
         }
 
-        // 4. Enable PPP AAA use-radius=yes for PPPoE / both
-        $pppAaaEnabled = false;
-        if (in_array($serviceType, ['pppoe', 'both'], true)) {
+        // 4. Synchronize PPP AAA use-radius based on selected service_type
+        $wantPppoe = in_array($serviceType, ['pppoe', 'both'], true);
+        if ($wantPppoe) {
             $client->query(
                 (new Query('/ppp/aaa/set'))
                     ->equal('use-radius', 'yes')
                     ->equal('accounting', 'yes')
             )->read();
-            $pppAaaEnabled = true;
+        } else {
+            $client->query(
+                (new Query('/ppp/aaa/set'))
+                    ->equal('use-radius', 'no')
+            )->read();
         }
+
+        $details = [];
+        if ($wantHotspot) {
+            $details[] = $hotspotProfilesUpdated > 0
+                ? "{$hotspotProfilesUpdated} Hotspot profile use-radius=yes"
+                : 'Hotspot use-radius=yes';
+        } elseif ($hotspotProfilesDisabled > 0) {
+            $details[] = "{$hotspotProfilesDisabled} Hotspot profile use-radius=no";
+        }
+        $details[] = $wantPppoe ? 'PPP AAA use-radius=yes' : 'PPP AAA use-radius=no';
 
         return [
             'ok' => true,
@@ -459,15 +488,15 @@ class MikrotikService
             'service' => $serviceValue,
             'coa_port' => $coaPort,
             'hotspot_profiles_updated' => $hotspotProfilesUpdated,
-            'ppp_aaa_enabled' => $pppAaaEnabled,
+            'hotspot_profiles_disabled' => $hotspotProfilesDisabled,
+            'ppp_aaa_enabled' => $wantPppoe,
             'message' => sprintf(
-                'RADIUS di MikroTik berhasil %s di posisi paling atas (Server: %s, Service: %s, CoA: %d%s%s).',
+                'RADIUS di MikroTik berhasil %s di posisi paling atas (Server: %s, Service: %s, CoA: %d, %s).',
                 $action === 'updated' ? 'diperbarui' : 'ditambahkan',
                 $radiusIp,
                 $serviceValue,
                 $coaPort,
-                $hotspotProfilesUpdated > 0 ? ", {$hotspotProfilesUpdated} Hotspot profile aktifkan use-radius" : '',
-                $pppAaaEnabled ? ', PPP AAA use-radius aktif' : ''
+                implode(', ', $details)
             ),
         ];
     }

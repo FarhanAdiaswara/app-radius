@@ -35,6 +35,7 @@ const props = defineProps({
     hub: { type: Object, default: null },
     peers: { type: Array, default: () => [] },
     nextVpnIp: { type: String, default: '10.99.0.10' },
+    nextNatApiPort: { type: Number, default: 18701 },
     vmStatus: { type: Object, default: () => ({ connected: false }) },
     canManageVmVpn: { type: Boolean, default: false },
     isLinux: { type: Boolean, default: false },
@@ -106,6 +107,8 @@ const peerForm = useForm({
     api_port: 8728,
     api_username: 'admin',
     api_password: '',
+    nat_api_enabled: true,
+    nat_api_port: props.nextNatApiPort,
     notes: '',
     sync_chr: true,
     register_nas: true,
@@ -250,6 +253,8 @@ const openPeerModal = () => {
     peerForm.coa_port = 3799;
     peerForm.api_port = 8728;
     peerForm.api_username = 'admin';
+    peerForm.nat_api_enabled = true;
+    peerForm.nat_api_port = props.nextNatApiPort;
     peerForm.sync_chr = true;
     peerForm.register_nas = true;
     showPeerModal.value = true;
@@ -520,6 +525,11 @@ const protocolBadge = (proto) => {
                             <input v-model="hubForm.server_vpn_ip" type="text" required :class="[inputClass, 'font-mono']" placeholder="10.99.0.2" />
                         </div>
                         <div class="sm:col-span-3">
+                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">PPP Profile VPN Khusus *</label>
+                            <input v-model="hubForm.ppp_profile" type="text" required :class="[inputClass, 'font-mono']" placeholder="vpn-radiusops" />
+                            <p class="text-[10.5px] text-slate-400 mt-0.5">Dibuat khusus di CHR tanpa mengubah profile VPN lain</p>
+                        </div>
+                        <div class="sm:col-span-4">
                             <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">L2TP IPsec Secret <span class="font-normal text-slate-400">(Opsional)</span></label>
                             <div class="relative">
                                 <input
@@ -537,6 +547,14 @@ const protocolBadge = (proto) => {
                                     <Eye v-else class="w-3.5 h-3.5" />
                                 </button>
                             </div>
+                        </div>
+                        <div class="sm:col-span-4">
+                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Interface WireGuard CHR *</label>
+                            <input v-model="hubForm.wg_interface" type="text" required :class="[inputClass, 'font-mono']" placeholder="wg-radiusops" />
+                        </div>
+                        <div class="sm:col-span-4">
+                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Username PPP VM Server *</label>
+                            <input v-model="hubForm.server_ppp_username" type="text" required :class="[inputClass, 'font-mono']" placeholder="radiusops-server" />
                         </div>
                     </div>
 
@@ -630,6 +648,7 @@ const protocolBadge = (proto) => {
                                 <th class="px-4 py-3 font-bold">Router Cabang</th>
                                 <th class="px-4 py-3 font-bold">Protokol</th>
                                 <th class="px-4 py-3 font-bold">IP VPN Statis</th>
+                                <th class="px-4 py-3 font-bold">DST-NAT API (CHR)</th>
                                 <th class="px-4 py-3 font-bold">Layanan &amp; Secret</th>
                                 <th class="px-4 py-3 font-bold">Status</th>
                                 <th class="px-4 py-3 font-bold text-right">Aksi</th>
@@ -652,6 +671,22 @@ const protocolBadge = (proto) => {
                                 </td>
                                 <td class="px-4 py-3 font-mono font-bold text-slate-800 dark:text-slate-100">
                                     {{ p.vpn_ip }}
+                                </td>
+                                <td class="px-4 py-3">
+                                    <div v-if="p.nat_api_enabled && p.nat_api_port && hub?.public_host" class="flex items-center gap-1.5">
+                                        <button
+                                            type="button"
+                                            @click="copyText(`${hub.public_host}:${p.nat_api_port}`, `nat-${p.id}`)"
+                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-mono text-[11px] font-bold hover:bg-indigo-500/20 cursor-pointer"
+                                            :title="`Forward ke ${p.vpn_ip}:${p.api_port} — klik untuk salin`"
+                                        >
+                                            <span>{{ hub.public_host }}:{{ p.nat_api_port }}</span>
+                                            <Check v-if="copiedKey === `nat-${p.id}`" class="w-3 h-3 text-emerald-500" />
+                                            <Copy v-else class="w-3 h-3 opacity-70" />
+                                        </button>
+                                        <span class="text-[10.5px] font-mono text-slate-400">→ :{{ p.api_port }}</span>
+                                    </div>
+                                    <span v-else class="text-[11px] text-slate-400">Nonaktif</span>
                                 </td>
                                 <td class="px-4 py-3">
                                     <div class="font-semibold text-slate-700 dark:text-slate-200 uppercase text-[11px]">{{ p.service_type }}</div>
@@ -708,7 +743,7 @@ const protocolBadge = (proto) => {
                                 </td>
                             </tr>
                             <tr v-if="!peers.length">
-                                <td colspan="6" class="px-4 py-10 text-center text-slate-400">
+                                <td colspan="7" class="px-4 py-10 text-center text-slate-400">
                                     {{
                                         hub
                                             ? 'Belum ada router cabang. Klik "Tambah Router Cabang" untuk membuat peer VPN & script MikroTik otomatis.'
@@ -775,10 +810,27 @@ const protocolBadge = (proto) => {
                     </div>
                 </div>
 
+                <div class="rounded-xl border border-[#562FD6]/25 bg-[#562FD6]/[0.04] dark:bg-[#562FD6]/10 p-3.5 space-y-2.5">
+                    <label class="flex items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer">
+                        <input v-model="peerForm.nat_api_enabled" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#562FD6]" />
+                        <span>Otomatis buat rule DST-NAT API di MikroTik CHR</span>
+                    </label>
+                    <div v-if="peerForm.nat_api_enabled" class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div>
+                            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Port Publik DST-NAT di CHR *</label>
+                            <input v-model.number="peerForm.nat_api_port" type="number" min="1024" max="65535" required :class="[inputClass, 'font-mono']" />
+                            <p v-if="peerForm.errors.nat_api_port" class="text-[11px] text-rose-500 mt-1">{{ peerForm.errors.nat_api_port }}</p>
+                        </div>
+                        <div class="flex items-end pb-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            {{ hub?.public_host || 'CHR' }}:{{ peerForm.nat_api_port }} → {{ peerForm.vpn_ip }}:{{ peerForm.api_port }}
+                        </div>
+                    </div>
+                </div>
+
                 <div class="space-y-2 pt-1">
                     <label class="flex items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
                         <input v-model="peerForm.sync_chr" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#562FD6]" />
-                        <span>Push peer / PPP secret ini otomatis ke MikroTik CHR via API</span>
+                        <span>Push peer / PPP secret + DST-NAT API ini otomatis ke MikroTik CHR via API</span>
                     </label>
                     <label class="flex items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
                         <input v-model="peerForm.register_nas" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#562FD6]" />

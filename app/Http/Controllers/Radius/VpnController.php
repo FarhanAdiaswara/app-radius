@@ -27,6 +27,7 @@ class VpnController extends Controller
         $hubData = null;
         $peersData = [];
         $nextVpnIp = '10.99.0.10';
+        $nextNatApiPort = 18701;
 
         if ($hub) {
             $hubData = [
@@ -65,6 +66,8 @@ class VpnController extends Controller
                 'service_type' => $p->service_type,
                 'api_port' => (int) $p->api_port,
                 'api_username' => $p->api_username,
+                'nat_api_enabled' => (bool) $p->nat_api_enabled,
+                'nat_api_port' => $p->nat_api_port ? (int) $p->nat_api_port : null,
                 'coa_port' => (int) $p->coa_port,
                 'synced_to_chr' => (bool) $p->synced_to_chr,
                 'is_active' => (bool) $p->is_active,
@@ -78,12 +81,19 @@ class VpnController extends Controller
             } catch (Throwable) {
                 $nextVpnIp = '10.99.0.10';
             }
+
+            try {
+                $nextNatApiPort = $this->vpnService->nextAvailableNatApiPort($hub);
+            } catch (Throwable) {
+                $nextNatApiPort = 18701;
+            }
         }
 
         return Inertia::render('Radius/VpnTunnel', [
             'hub' => $hubData,
             'peers' => $peersData,
             'nextVpnIp' => $nextVpnIp,
+            'nextNatApiPort' => $nextNatApiPort,
             'vmStatus' => $this->vpnService->getVmStatus($hub),
             'canManageVmVpn' => $this->vpnService->canManageVmVpn(),
             'isLinux' => PHP_OS_FAMILY === 'Linux',
@@ -264,6 +274,8 @@ class VpnController extends Controller
             'api_port' => ['nullable', 'integer', 'min:1', 'max:65535'],
             'api_username' => ['nullable', 'string', 'max:120'],
             'api_password' => ['nullable', 'string', 'max:255'],
+            'nat_api_enabled' => ['boolean'],
+            'nat_api_port' => ['nullable', 'integer', 'min:1024', 'max:65535'],
             'notes' => ['nullable', 'string', 'max:500'],
             'sync_chr' => ['boolean'],
             'register_nas' => ['boolean'],
@@ -279,6 +291,18 @@ class VpnController extends Controller
             return redirect()->back()->withErrors(['vpn_ip' => "IP VPN {$vpnIp} sudah digunakan router cabang lain."]);
         }
 
+        $natApiEnabled = (bool) ($validated['nat_api_enabled'] ?? true);
+        $natApiPort = null;
+        if ($natApiEnabled) {
+            $natApiPort = ! empty($validated['nat_api_port'])
+                ? (int) $validated['nat_api_port']
+                : $this->vpnService->nextAvailableNatApiPort($hub);
+
+            if ($hub->peers()->where('nat_api_port', $natApiPort)->exists()) {
+                return redirect()->back()->withErrors(['nat_api_port' => "Port DST-NAT {$natApiPort} sudah digunakan router cabang lain."]);
+            }
+        }
+
         $protocol = $validated['protocol'];
         $peerData = [
             'vpn_hub_id' => $hub->id,
@@ -291,6 +315,8 @@ class VpnController extends Controller
             'api_port' => (int) ($validated['api_port'] ?? 8728),
             'api_username' => trim((string) ($validated['api_username'] ?? '')) ?: 'admin',
             'api_password' => ($validated['api_password'] ?? null) ?: null,
+            'nat_api_enabled' => $natApiEnabled,
+            'nat_api_port' => $natApiPort,
             'notes' => trim((string) ($validated['notes'] ?? '')) ?: null,
             'is_active' => true,
             'synced_to_chr' => false,

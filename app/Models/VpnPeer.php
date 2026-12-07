@@ -22,6 +22,8 @@ class VpnPeer extends Model
         'api_port',
         'api_username',
         'api_password',
+        'nat_api_enabled',
+        'nat_api_port',
         'coa_port',
         'synced_to_chr',
         'is_active',
@@ -38,6 +40,8 @@ class VpnPeer extends Model
     {
         return [
             'api_port' => 'integer',
+            'nat_api_enabled' => 'boolean',
+            'nat_api_port' => 'integer',
             'coa_port' => 'integer',
             'synced_to_chr' => 'boolean',
             'is_active' => 'boolean',

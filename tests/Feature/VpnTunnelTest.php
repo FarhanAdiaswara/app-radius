@@ -68,6 +68,8 @@ class VpnTunnelTest extends TestCase
 
         $wgPeer = VpnPeer::where('name', 'Cabang-WireGuard')->firstOrFail();
         $this->assertSame('10.99.0.10', $wgPeer->vpn_ip);
+        $this->assertTrue($wgPeer->nat_api_enabled);
+        $this->assertSame(18701, $wgPeer->nat_api_port);
         $this->assertNotEmpty($wgPeer->wg_public_key);
         $this->assertNotEmpty($wgPeer->wg_private_key);
         $this->assertDatabaseHas('routers', [
@@ -89,6 +91,7 @@ class VpnTunnelTest extends TestCase
 
         $l2tpPeer = VpnPeer::where('name', 'Cabang-L2TP')->firstOrFail();
         $this->assertSame('10.99.0.11', $l2tpPeer->vpn_ip);
+        $this->assertSame(18702, $l2tpPeer->nat_api_port);
         $this->assertNotEmpty($l2tpPeer->ppp_username);
         $this->assertNotEmpty($l2tpPeer->ppp_password);
 

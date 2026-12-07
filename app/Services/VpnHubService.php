@@ -103,6 +103,28 @@ class VpnHubService
     }
 
     /**
+     * Allocate the next free public DST-NAT TCP port on CHR for forwarding RouterOS API to a branch peer.
+     */
+    public function nextAvailableNatApiPort(VpnHub $hub, int $startPort = 18701): int
+    {
+        $used = array_flip(
+            $hub->peers()
+                ->whereNotNull('nat_api_port')
+                ->pluck('nat_api_port')
+                ->map(static fn ($p) => (int) $p)
+                ->all()
+        );
+
+        for ($port = max(1024, $startPort); $port <= 65000; $port++) {
+            if (! isset($used[$port])) {
+                return $port;
+            }
+        }
+
+        throw new RuntimeException('Tidak ada port DST-NAT kosong tersisa di rentang 18701–65000.');
+    }
+
+    /**
      * Push VPN Hub configuration to the public MikroTik CHR via RouterOS API.
      * Supports WireGuard (ROS v7) and L2TP/SSTP (ROS v6 & v7) simultaneously.
      *
@@ -218,7 +240,7 @@ class VpnHubService
             }
         }
 
-        // 2. Setup PPP Profile + L2TP Server + SSTP Server (works on BOTH ROS v6 & v7!)
+        // 2. Setup dedicated PPP Profile + enable L2TP/SSTP Server WITHOUT overwriting CHR's existing default-profile
         try {
             $pppProfile = trim($hub->ppp_profile ?: 'vpn-radiusops');
             $existingProf = $client->query(
@@ -236,19 +258,18 @@ class VpnHubService
                     (new Query('/ppp/profile/add'))
                         ->equal('name', $pppProfile)
                         ->equal('local-address', $hub->hub_vpn_ip)
+                        ->equal('only-one', 'yes')
                 )->read();
             }
+            $notes[] = "PPP Profile khusus '{$pppProfile}' siap di CHR (profile VPN lain tidak diubah)";
 
-            // Enable L2TP server
+            // Enable L2TP server without changing existing default-profile on CHR
             try {
                 $l2tpQuery = (new Query('/interface/l2tp-server/server/set'))
-                    ->equal('enabled', 'yes')
-                    ->equal('default-profile', $pppProfile);
+                    ->equal('enabled', 'yes');
                 $ipsec = trim((string) ($hub->l2tp_ipsec_secret ?? ''));
                 if ($ipsec !== '') {
                     $l2tpQuery->equal('use-ipsec', 'yes')->equal('ipsec-secret', $ipsec);
-                } else {
-                    $l2tpQuery->equal('use-ipsec', 'no');
                 }
                 $client->query($l2tpQuery)->read();
                 $notes[] = 'L2TP Server aktif di CHR';
@@ -256,19 +277,18 @@ class VpnHubService
                 $warnings[] = 'L2TP Server di CHR gagal diaktifkan: '.$e->getMessage();
             }
 
-            // Enable SSTP server (requires certificate on some builds, non-fatal if absent)
+            // Enable SSTP server without changing existing default-profile on CHR
             try {
                 $client->query(
                     (new Query('/interface/sstp-server/server/set'))
                         ->equal('enabled', 'yes')
-                        ->equal('default-profile', $pppProfile)
                 )->read();
                 $notes[] = 'SSTP Server aktif di CHR';
             } catch (Throwable) {
                 // Non-fatal if SSTP cert not yet configured on CHR
             }
 
-            // Create VM Server PPP secret when VM connects via SSTP or L2TP
+            // Create VM Server PPP secret using dedicated profile when VM connects via SSTP or L2TP
             if (in_array($hub->vm_protocol, ['sstp', 'l2tp'], true) && ! empty($hub->server_ppp_username)) {
                 $this->upsertChrPppSecret(
                     client: $client,
@@ -284,6 +304,14 @@ class VpnHubService
             }
         } catch (Throwable $e) {
             $warnings[] = 'Konfigurasi PPP/L2TP/SSTP di CHR gagal: '.$e->getMessage();
+        }
+
+        // 3. Ensure SRCNAT Masquerade rule for VPN subnet so DST-NAT API traffic routes back cleanly through CHR
+        try {
+            $this->ensureChrVpnSrcNat($client, $hub->subnet);
+            $notes[] = "SRCNAT Masquerade untuk {$hub->subnet} siap di CHR";
+        } catch (Throwable $e) {
+            $warnings[] = 'SRCNAT VPN di CHR gagal: '.$e->getMessage();
         }
 
         $hub->update([
@@ -341,11 +369,24 @@ class VpnHubService
             );
         }
 
+        // Auto-create/update DST-NAT rule on CHR for forwarding RouterOS API to this branch peer
+        if ($peer->nat_api_enabled && (int) ($peer->nat_api_port ?: 0) > 0) {
+            $this->upsertChrDstNatApi(
+                client: $client,
+                dstPort: (int) $peer->nat_api_port,
+                toAddress: $peer->vpn_ip,
+                toPort: (int) ($peer->api_port ?: 8728),
+                comment: 'RadiusOps-NAT-API-'.Str::slug($peer->name, '-').'-#'.$peer->id,
+            );
+        } else {
+            $this->removeChrDstNatApi($client, $peer);
+        }
+
         $peer->update(['synced_to_chr' => true]);
     }
 
     /**
-     * Remove a branch peer from CHR when deleted from panel.
+     * Remove a branch peer (and its DST-NAT API rule) from CHR when deleted from panel.
      */
     public function removePeerFromChr(VpnHub $hub, VpnPeer $peer): void
     {
@@ -377,6 +418,9 @@ class VpnHubService
                 }
             }
         }
+
+        // Remove DST-NAT API rule on CHR for this branch peer
+        $this->removeChrDstNatApi($client, $peer);
     }
 
     /**
@@ -825,6 +869,123 @@ class VpnHubService
 
         if (is_array($res) && isset($res['after']['message'])) {
             throw new RuntimeException('CHR PPP Secret error: '.$res['after']['message']);
+        }
+    }
+
+    private function ensureChrVpnSrcNat(\RouterOS\Client $client, string $subnet): void
+    {
+        $existing = $client->query(
+            (new Query('/ip/firewall/nat/print'))->where('comment', 'RadiusOps-VPN-SRCNAT')
+        )->read();
+
+        if (is_array($existing) && count($existing) > 0 && ! empty($existing[0]['.id'])) {
+            $res = $client->query(
+                (new Query('/ip/firewall/nat/set'))
+                    ->equal('.id', $existing[0]['.id'])
+                    ->equal('chain', 'srcnat')
+                    ->equal('dst-address', trim($subnet))
+                    ->equal('action', 'masquerade')
+                    ->equal('disabled', 'no')
+            )->read();
+        } else {
+            $res = $client->query(
+                (new Query('/ip/firewall/nat/add'))
+                    ->equal('chain', 'srcnat')
+                    ->equal('dst-address', trim($subnet))
+                    ->equal('action', 'masquerade')
+                    ->equal('comment', 'RadiusOps-VPN-SRCNAT')
+            )->read();
+        }
+
+        if (is_array($res) && isset($res['after']['message'])) {
+            throw new RuntimeException($res['after']['message']);
+        }
+    }
+
+    private function upsertChrDstNatApi(
+        \RouterOS\Client $client,
+        int $dstPort,
+        string $toAddress,
+        int $toPort,
+        string $comment,
+    ): void {
+        $allNat = $client->query(new Query('/ip/firewall/nat/print'))->read();
+        $matchId = null;
+
+        if (is_array($allNat)) {
+            foreach ($allNat as $row) {
+                if (! is_array($row) || empty($row['.id'])) {
+                    continue;
+                }
+                if (($row['chain'] ?? '') !== 'dstnat') {
+                    continue;
+                }
+                $sameComment = trim((string) ($row['comment'] ?? '')) === $comment;
+                $sameTarget = trim((string) ($row['to-addresses'] ?? '')) === trim($toAddress)
+                    && (int) ($row['to-ports'] ?? 0) === $toPort
+                    && str_starts_with((string) ($row['comment'] ?? ''), 'RadiusOps-NAT-API-');
+                $samePort = (int) ($row['dst-port'] ?? 0) === $dstPort
+                    && str_starts_with((string) ($row['comment'] ?? ''), 'RadiusOps-NAT-API-');
+
+                if ($sameComment || $sameTarget || $samePort) {
+                    $matchId = $row['.id'];
+                    break;
+                }
+            }
+        }
+
+        if ($matchId !== null) {
+            $res = $client->query(
+                (new Query('/ip/firewall/nat/set'))
+                    ->equal('.id', $matchId)
+                    ->equal('protocol', 'tcp')
+                    ->equal('dst-port', (string) $dstPort)
+                    ->equal('action', 'dst-nat')
+                    ->equal('to-addresses', trim($toAddress))
+                    ->equal('to-ports', (string) $toPort)
+                    ->equal('comment', $comment)
+                    ->equal('disabled', 'no')
+            )->read();
+        } else {
+            $res = $client->query(
+                (new Query('/ip/firewall/nat/add'))
+                    ->equal('chain', 'dstnat')
+                    ->equal('protocol', 'tcp')
+                    ->equal('dst-port', (string) $dstPort)
+                    ->equal('action', 'dst-nat')
+                    ->equal('to-addresses', trim($toAddress))
+                    ->equal('to-ports', (string) $toPort)
+                    ->equal('comment', $comment)
+            )->read();
+        }
+
+        if (is_array($res) && isset($res['after']['message'])) {
+            throw new RuntimeException('CHR DST-NAT API error: '.$res['after']['message']);
+        }
+    }
+
+    private function removeChrDstNatApi(\RouterOS\Client $client, VpnPeer $peer): void
+    {
+        $expectedComment = 'RadiusOps-NAT-API-'.Str::slug($peer->name, '-').'-#'.$peer->id;
+        $allNat = $client->query(new Query('/ip/firewall/nat/print'))->read();
+        if (! is_array($allNat)) {
+            return;
+        }
+
+        foreach ($allNat as $row) {
+            if (! is_array($row) || empty($row['.id']) || ($row['chain'] ?? '') !== 'dstnat') {
+                continue;
+            }
+            $rowComment = trim((string) ($row['comment'] ?? ''));
+            $matchesComment = $rowComment === $expectedComment;
+            $matchesPeerIp = trim((string) ($row['to-addresses'] ?? '')) === trim($peer->vpn_ip)
+                && str_starts_with($rowComment, 'RadiusOps-NAT-API-');
+
+            if ($matchesComment || $matchesPeerIp) {
+                $client->query(
+                    (new Query('/ip/firewall/nat/remove'))->equal('.id', $row['.id'])
+                )->read();
+            }
         }
     }
 

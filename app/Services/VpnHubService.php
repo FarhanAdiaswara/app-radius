@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\AppSetting;
 use App\Models\Radius\Nas;
 use App\Models\Router;
+use App\Models\ServicePackage;
 use App\Models\VpnHub;
 use App\Models\VpnPeer;
 use Illuminate\Support\Facades\Cache;
@@ -16,6 +17,9 @@ use Throwable;
 
 class VpnHubService
 {
+    public function __construct(
+        private readonly MikrotikProfileSyncService $profileSync,
+    ) {}
     /**
      * Generate a cryptographically valid WireGuard X25519 keypair (works on Linux, Windows, with or without sodium/wg).
      *
@@ -424,9 +428,12 @@ class VpnHubService
     }
 
     /**
-     * Automatically register/update the branch router inside `routers` and FreeRADIUS `nas` table using its static VPN IP.
+     * Automatically register/update the branch router inside `routers` and FreeRADIUS `nas` table
+     * using its static VPN IP, and push any missing system-managed profiles (rad-hs-* / rad-pppoe-*) via API.
+     *
+     * @return array{router: Router, profiles_created: int, profiles_existing: int, profiles_error: ?string}
      */
-    public function registerPeerAsRouterAndNas(VpnHub $hub, VpnPeer $peer): Router
+    public function registerPeerAsRouterAndNas(VpnHub $hub, VpnPeer $peer): array
     {
         $router = $peer->router;
 
@@ -487,7 +494,20 @@ class VpnHubService
         Cache::forget('radiusops:dashboard:summary');
         AppSetting::setValue('radius_server_ip', $hub->server_vpn_ip);
 
-        return $router;
+        // Push existing system-managed profiles (rad-hs-* / rad-pppoe-*) to this branch router via API (same as /radius/nas)
+        $this->profileSync->forgetCatalogCache();
+        $router = $router->fresh();
+        $syncRes = ['created' => 0, 'existing' => 0, 'error' => null];
+        if ($router && $router->is_active && ! app()->runningUnitTests()) {
+            $syncRes = $this->profileSync->syncSystemProfilesToRouter($router);
+        }
+
+        return [
+            'router' => $router,
+            'profiles_created' => (int) ($syncRes['created'] ?? 0),
+            'profiles_existing' => (int) ($syncRes['existing'] ?? 0),
+            'profiles_error' => $syncRes['error'] ?? null,
+        ];
     }
 
     /**
@@ -586,6 +606,53 @@ class VpnHubService
             $lines[] = '/ppp aaa set use-radius=yes accounting=yes';
         } else {
             $lines[] = '/ppp aaa set use-radius=no';
+        }
+
+        // 4. Include all active system-managed profiles (rad-hs-* / rad-pppoe-*) so they exist immediately on paste
+        $allowedTypes = match ($peer->service_type) {
+            'hotspot' => ['hotspot'],
+            'pppoe' => ['pppoe'],
+            default => ['hotspot', 'pppoe'],
+        };
+
+        $packages = ServicePackage::query()
+            ->where('is_active', true)
+            ->whereIn('service_type', $allowedTypes)
+            ->whereNotNull('mikrotik_group')
+            ->where(function ($q) {
+                $q->where('mikrotik_group', 'like', MikrotikProfileSyncService::HOTSPOT_PREFIX.'%')
+                    ->orWhere('mikrotik_group', 'like', MikrotikProfileSyncService::PPPOE_PREFIX.'%');
+            })
+            ->orderBy('id')
+            ->get()
+            ->unique('mikrotik_group');
+
+        if ($packages->isNotEmpty()) {
+            $lines[] = '';
+            $lines[] = '# 4. Otomatis buat Profile Hotspot / PPPoE yang sudah ada di Panel RadiusOps';
+
+            foreach ($packages as $pkg) {
+                $groupName = addcslashes(trim((string) $pkg->mikrotik_group), '"\\$');
+                if ($groupName === '') {
+                    continue;
+                }
+
+                if (($pkg->service_type ?: 'hotspot') === 'hotspot' && str_starts_with((string) $pkg->mikrotik_group, MikrotikProfileSyncService::HOTSPOT_PREFIX)) {
+                    $cookieParams = $pkg->add_mac_cookie
+                        ? ' add-mac-cookie=yes mac-cookie-timeout="'.addcslashes(trim((string) ($pkg->mac_cookie_timeout ?: '3d 00:00:00')), '"\\$').'"'
+                        : ' add-mac-cookie=no';
+                    $lines[] = ":if ([:len [/ip hotspot user profile find name=\"{$groupName}\"]] = 0) do={ /ip hotspot user profile add name=\"{$groupName}\"{$cookieParams} }";
+                } elseif ($pkg->service_type === 'pppoe' && str_starts_with((string) $pkg->mikrotik_group, MikrotikProfileSyncService::PPPOE_PREFIX)) {
+                    $pppParams = ' only-one='.(((int) ($pkg->shared_users ?: 1) === 1) ? 'yes' : 'no');
+                    if (! empty($pkg->local_address)) {
+                        $pppParams .= ' local-address='.trim((string) $pkg->local_address);
+                    }
+                    if (! empty($pkg->remote_pool)) {
+                        $pppParams .= ' remote-address="'.addcslashes(trim((string) $pkg->remote_pool), '"\\$').'"';
+                    }
+                    $lines[] = ":if ([:len [/ppp profile find name=\"{$groupName}\"]] = 0) do={ /ppp profile add name=\"{$groupName}\"{$pppParams} }";
+                }
+            }
         }
 
         return implode("\n", $lines);

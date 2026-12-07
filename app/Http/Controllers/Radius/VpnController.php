@@ -348,8 +348,14 @@ class VpnController extends Controller
 
         if ((bool) ($validated['register_nas'] ?? true)) {
             try {
-                $this->vpnService->registerPeerAsRouterAndNas($hub, $peer);
+                $reg = $this->vpnService->registerPeerAsRouterAndNas($hub, $peer);
                 $notes[] = 'terdaftar otomatis di Router & NAS FreeRADIUS';
+                if ($reg['profiles_created'] > 0) {
+                    $notes[] = "{$reg['profiles_created']} profil sistem otomatis ditambahkan ke MikroTik cabang";
+                }
+                if (! empty($reg['profiles_error'])) {
+                    $notes[] = 'profil sudah disiapkan di tombol Script (atau klik Sync setelah VPN cabang aktif)';
+                }
             } catch (Throwable $e) {
                 $warnings[] = 'gagal daftar ke Router & NAS ('.$e->getMessage().')';
             }
@@ -377,11 +383,21 @@ class VpnController extends Controller
 
         try {
             $this->vpnService->syncPeerToChr($hub, $peer);
-            $this->vpnService->registerPeerAsRouterAndNas($hub, $peer);
+            $reg = $this->vpnService->registerPeerAsRouterAndNas($hub, $peer);
+
+            $profileNote = $reg['profiles_created'] > 0
+                ? " & {$reg['profiles_created']} profil sistem ditambahkan ke MikroTik cabang"
+                : '';
+
+            if (! empty($reg['profiles_error'])) {
+                return redirect()
+                    ->route('radius.vpn')
+                    ->with('warning', "Peer \"{$peer->name}\" ({$peer->vpn_ip}) tersinkron ke CHR & NAS FreeRADIUS, namun push profil ke MikroTik cabang gagal ({$reg['profiles_error']}).");
+            }
 
             return redirect()
                 ->route('radius.vpn')
-                ->with('success', "Peer \"{$peer->name}\" ({$peer->vpn_ip}) berhasil disinkronkan ke CHR & NAS FreeRADIUS.");
+                ->with('success', "Peer \"{$peer->name}\" ({$peer->vpn_ip}) berhasil disinkronkan ke CHR & NAS FreeRADIUS{$profileNote}.");
         } catch (Throwable $e) {
             return redirect()
                 ->route('radius.vpn')

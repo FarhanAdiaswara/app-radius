@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Router;
+use App\Models\ServicePackage;
 use App\Models\User;
 use App\Models\VpnHub;
 use App\Models\VpnPeer;
@@ -54,6 +55,38 @@ class VpnTunnelTest extends TestCase
         $this->assertNotEmpty($hub->server_wg_public_key);
         $this->assertNotEmpty($hub->server_wg_private_key);
 
+        // Pre-seed system-managed Hotspot & PPPoE profiles so branch script includes them automatically
+        ServicePackage::create([
+            'name' => 'Paket-1Hari',
+            'code' => 'PKT-1D',
+            'service_type' => 'hotspot',
+            'mikrotik_group' => 'rad-hs-1-Paket-1Hari',
+            'rate_limit' => '5M/5M',
+            'validity' => '1d',
+            'expire_mode' => 'rem',
+            'shared_users' => 1,
+            'add_mac_cookie' => true,
+            'mac_cookie_timeout' => '3d 00:00:00',
+            'price' => 3000,
+            'selling_price' => 5000,
+            'is_active' => true,
+        ]);
+
+        ServicePackage::create([
+            'name' => 'Home-20M',
+            'code' => 'HOME-20M',
+            'service_type' => 'pppoe',
+            'mikrotik_group' => 'rad-pppoe-2-Home-20M',
+            'local_address' => '10.10.0.1',
+            'remote_pool' => 'pool-pppoe',
+            'rate_limit' => '20M/20M',
+            'expire_mode' => 'unlimited',
+            'shared_users' => 1,
+            'price' => 150000,
+            'selling_price' => 175000,
+            'is_active' => true,
+        ]);
+
         // 2. Add WireGuard branch peer (auto-allocates 10.99.0.10 & registers Router)
         $wgRes = $this->actingAs($admin)->post('/radius/vpn/peers', [
             'name' => 'Cabang-WireGuard',
@@ -104,6 +137,8 @@ class VpnTunnelTest extends TestCase
         $this->assertStringContainsString('place-before=0', $wgText);
         $this->assertStringContainsString('/ip hotspot profile set [find name!="default"] use-radius=yes', $wgText);
         $this->assertStringContainsString('/ppp aaa set use-radius=no', $wgText);
+        $this->assertStringContainsString('/ip hotspot user profile add name="rad-hs-1-Paket-1Hari" add-mac-cookie=yes mac-cookie-timeout="3d 00:00:00"', $wgText);
+        $this->assertStringNotContainsString('rad-pppoe-2-Home-20M', $wgText);
 
         // 5. Verify L2TP script endpoint
         $l2tpScript = $this->actingAs($admin)->getJson("/radius/vpn/peers/{$l2tpPeer->id}/script");
@@ -114,5 +149,7 @@ class VpnTunnelTest extends TestCase
         $this->assertStringContainsString('address=10.99.0.2 src-address=10.99.0.11 secret="L2TPSECRET02"', $l2tpText);
         $this->assertStringContainsString('/ppp aaa set use-radius=yes accounting=yes', $l2tpText);
         $this->assertStringContainsString('/ip hotspot profile set [find name!="default"] use-radius=no', $l2tpText);
+        $this->assertStringContainsString('/ppp profile add name="rad-pppoe-2-Home-20M" only-one=yes local-address=10.10.0.1 remote-address="pool-pppoe"', $l2tpText);
+        $this->assertStringNotContainsString('rad-hs-1-Paket-1Hari', $l2tpText);
     }
 }

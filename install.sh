@@ -578,11 +578,9 @@ php artisan migrate --force
 php artisan storage:link || true
 
 log_info "Membangun aset frontend (Vite + Vue 3)..."
-if [[ -f package-lock.json ]]; then
-    npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-else
-    npm install --no-audit --no-fund
-fi
+# Remove any partial node_modules & install fresh Linux native bindings (Tailwind v4 / Vite 8)
+rm -rf node_modules
+npm install --include=dev --no-audit --no-fund --no-package-lock
 npm run build
 
 # Create the Administrator account & seed default voucher templates

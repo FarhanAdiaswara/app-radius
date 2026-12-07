@@ -52,13 +52,44 @@ class HandleInertiaRequests extends Middleware
                 'error' => fn () => $request->session()->get('error'),
                 'warning' => fn () => $request->session()->get('warning'),
             ],
-            'reverb' => [
-                'enabled' => config('broadcasting.default') === 'reverb' && ! empty(config('broadcasting.connections.reverb.key')),
-                'key' => config('broadcasting.connections.reverb.key'),
-                'host' => config('broadcasting.connections.reverb.options.host', '127.0.0.1'),
-                'port' => (int) config('broadcasting.connections.reverb.options.port', 8080),
-                'scheme' => config('broadcasting.connections.reverb.options.scheme', 'http'),
-            ],
+            'reverb' => $this->resolveClientReverbConfig($request),
+        ];
+    }
+
+    /**
+     * Resolve browser-facing Reverb WebSocket connection settings.
+     *
+     * In production behind Caddy/Nginx, Laravel broadcasts internally to 127.0.0.1:8080,
+     * while the browser must connect to the public host/port/scheme (which proxies /app -> 127.0.0.1:8080).
+     *
+     * @return array{enabled: bool, key: mixed, host: string, port: int, scheme: string}
+     */
+    private function resolveClientReverbConfig(Request $request): array
+    {
+        $configuredHost = (string) config('broadcasting.connections.reverb.options.host', '127.0.0.1');
+        $configuredPort = (int) config('broadcasting.connections.reverb.options.port', 8080);
+        $configuredScheme = (string) config('broadcasting.connections.reverb.options.scheme', 'http');
+
+        $isLoopbackConfig = in_array($configuredHost, ['127.0.0.1', 'localhost', '0.0.0.0'], true);
+        $requestHost = $request->getHost();
+        $isRemoteRequest = ! in_array($requestHost, ['127.0.0.1', 'localhost'], true);
+
+        if ($isLoopbackConfig && ($isRemoteRequest || app()->environment('production'))) {
+            $host = $requestHost;
+            $port = (int) $request->getPort();
+            $scheme = $request->isSecure() ? 'https' : 'http';
+        } else {
+            $host = $configuredHost;
+            $port = $configuredPort;
+            $scheme = $configuredScheme;
+        }
+
+        return [
+            'enabled' => config('broadcasting.default') === 'reverb' && ! empty(config('broadcasting.connections.reverb.key')),
+            'key' => config('broadcasting.connections.reverb.key'),
+            'host' => $host,
+            'port' => $port,
+            'scheme' => $scheme,
         ];
     }
 }

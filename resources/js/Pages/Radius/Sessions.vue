@@ -464,6 +464,9 @@ const setupRealtime = () => {
         const connection = echo.connector?.pusher?.connection;
 
         if (connection) {
+            if (connection.state === 'connected') {
+                wsStatus.value = 'connected';
+            }
             connection.bind('connected', () => {
                 wsStatus.value = 'connected';
             });

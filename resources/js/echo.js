@@ -9,9 +9,22 @@ export function initEcho(reverbConfig = {}) {
     }
 
     const key = reverbConfig.key || import.meta.env.VITE_REVERB_APP_KEY;
-    const host = reverbConfig.host || import.meta.env.VITE_REVERB_HOST || window.location.hostname;
-    const port = Number(reverbConfig.port || import.meta.env.VITE_REVERB_PORT || 8080);
-    const scheme = reverbConfig.scheme || import.meta.env.VITE_REVERB_SCHEME || 'http';
+    const isHttps = window.location.protocol === 'https:';
+    const pageHost = window.location.hostname;
+    const pagePort = Number(window.location.port || (isHttps ? 443 : 80));
+
+    let host = reverbConfig.host || import.meta.env.VITE_REVERB_HOST || pageHost;
+    let port = Number(reverbConfig.port || import.meta.env.VITE_REVERB_PORT || pagePort);
+    let scheme = reverbConfig.scheme || import.meta.env.VITE_REVERB_SCHEME || (isHttps ? 'https' : 'http');
+
+    // Never try to connect to loopback 127.0.0.1 when accessed remotely over LAN/WAN/domain
+    const isLoopbackHost = host === '127.0.0.1' || host === 'localhost' || host === '0.0.0.0';
+    const isPageRemote = pageHost !== '127.0.0.1' && pageHost !== 'localhost';
+    if (isLoopbackHost && isPageRemote) {
+        host = pageHost;
+        port = pagePort;
+        scheme = isHttps ? 'https' : 'http';
+    }
 
     if (!key) {
         return null;

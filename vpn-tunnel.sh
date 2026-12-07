@@ -122,8 +122,34 @@ PYEOF
 
     if [[ "$VPN_VM_PROTOCOL" == "wireguard" ]]; then
         if ! command -v wg >/dev/null 2>&1 || ! command -v wg-quick >/dev/null 2>&1; then
-            apt-get update -qq >/dev/null 2>&1 || true
-            apt-get install -y -qq wireguard-tools >/dev/null 2>&1
+            local apt_err
+            if ! apt_err="$(apt-get update -qq 2>&1 && apt-get install -y -qq wireguard-tools iproute2 2>&1)"; then
+                python3 - "$apt_err" <<'PYEOF'
+import json, sys
+print(json.dumps({"ok": False, "message": "Gagal install wireguard-tools: " + sys.argv[1][-300:]}))
+PYEOF
+                exit 1
+            fi
+        fi
+
+        # Verify kernel WireGuard support (especially relevant inside Proxmox LXC containers)
+        local test_if="wgtest$$"
+        local probe_err=""
+        if ! probe_err="$(ip link add dev "$test_if" type wireguard 2>&1)"; then
+            if echo "$probe_err" | grep -qiE "Operation not supported|not permitted|Cannot find device"; then
+                python3 - "$probe_err" <<'PYEOF'
+import json, sys
+msg = (
+    "Kernel WireGuard belum aktif di container LXC (" + sys.argv[1].strip() + "). "
+    "Di Proxmox Host (bukan di dalam CT), jalankan: modprobe wireguard && echo wireguard >> /etc/modules-load.d/wireguard.conf "
+    "(atau jika pakai SSTP/L2TP tambahkan /dev/ppp & /dev/net/tun di /etc/pve/lxc/<CTID>.conf)."
+)
+print(json.dumps({"ok": False, "message": msg}))
+PYEOF
+                exit 1
+            fi
+        else
+            ip link del dev "$test_if" 2>/dev/null || true
         fi
 
         mkdir -p /etc/wireguard
@@ -142,7 +168,17 @@ PersistentKeepalive = 25
 EOF
         chmod 600 "/etc/wireguard/${iface}.conf"
 
-        systemctl enable --now "wg-quick@${iface}" >/dev/null 2>&1
+        local start_err=""
+        if ! start_err="$(systemctl enable --now "wg-quick@${iface}" 2>&1)"; then
+            local jlog
+            jlog="$(journalctl -u "wg-quick@${iface}" -n 10 --no-pager 2>/dev/null || true)"
+            python3 - "$start_err" "$jlog" <<'PYEOF'
+import json, sys
+detail = (sys.argv[1] + " " + sys.argv[2]).strip()
+print(json.dumps({"ok": False, "message": "wg-quick gagal dijalankan: " + detail[-400:]}))
+PYEOF
+            exit 1
+        fi
         sleep 2
 
         local st
@@ -158,9 +194,20 @@ PYEOF
     fi
 
     if [[ "$VPN_VM_PROTOCOL" == "sstp" ]]; then
+        if [[ ! -c /dev/ppp ]]; then
+            echo '{"ok":false,"message":"Device /dev/ppp tidak tersedia di LXC Proxmox. Tambahkan di /etc/pve/lxc/<CTID>.conf pada Host Proxmox: lxc.cgroup2.devices.allow: c 108:0 rwm dan lxc.mount.entry: /dev/ppp dev/ppp none bind,create=file 0 0 lalu reboot CT (atau gunakan WireGuard yang tidak butuh /dev/ppp)."}'
+            exit 1
+        fi
+
         if ! command -v sstpc >/dev/null 2>&1; then
-            apt-get update -qq >/dev/null 2>&1 || true
-            apt-get install -y -qq sstp-client ppp >/dev/null 2>&1
+            local apt_err
+            if ! apt_err="$(apt-get update -qq 2>&1 && apt-get install -y -qq sstp-client ppp 2>&1)"; then
+                python3 - "$apt_err" <<'PYEOF'
+import json, sys
+print(json.dumps({"ok": False, "message": "Gagal install sstp-client: " + sys.argv[1][-300:]}))
+PYEOF
+                exit 1
+            fi
         fi
 
         mkdir -p /etc/ppp/ip-up.d
@@ -187,7 +234,14 @@ WantedBy=multi-user.target
 EOF
         chmod 600 /etc/systemd/system/radiusops-vpn-sstp.service
         systemctl daemon-reload
-        systemctl enable --now radiusops-vpn-sstp.service >/dev/null 2>&1
+        local sstp_err=""
+        if ! sstp_err="$(systemctl enable --now radiusops-vpn-sstp.service 2>&1)"; then
+            python3 - "$sstp_err" <<'PYEOF'
+import json, sys
+print(json.dumps({"ok": False, "message": "Gagal menjalankan service SSTP: " + sys.argv[1][-300:]}))
+PYEOF
+            exit 1
+        fi
         sleep 3
 
         local st

@@ -5,7 +5,6 @@ namespace App\Services;
 use App\Models\AppSetting;
 use App\Models\Radius\Nas;
 use App\Models\Router;
-use App\Models\ServicePackage;
 use App\Models\VpnHub;
 use App\Models\VpnPeer;
 use App\Models\VpnPortForward;
@@ -802,6 +801,9 @@ class VpnHubService
         $syncRes = ['created' => 0, 'existing' => 0, 'error' => null];
         if ($router && $router->is_active && ! app()->runningUnitTests()) {
             $syncRes = $this->profileSync->syncSystemProfilesToRouter($router);
+            if ($syncRes['error'] === null) {
+                $peer->update(['profiles_synced_at' => now()]);
+            }
         }
 
         return [
@@ -809,6 +811,96 @@ class VpnHubService
             'profiles_created' => (int) ($syncRes['created'] ?? 0),
             'profiles_existing' => (int) ($syncRes['existing'] ?? 0),
             'profiles_error' => $syncRes['error'] ?? null,
+        ];
+    }
+
+    /**
+     * Automatically push all panel system-managed profiles to a RADIUS branch peer
+     * once its VPN tunnel becomes reachable via RouterOS API.
+     *
+     * @return array{ok: bool, synced: bool, created: int, existing: int, checked: int, error: ?string}
+     */
+    public function tryAutoSyncPeerProfiles(VpnPeer $peer): array
+    {
+        if (($peer->purpose ?: 'radius') === 'remote') {
+            return ['ok' => true, 'synced' => true, 'created' => 0, 'existing' => 0, 'checked' => 0, 'error' => null];
+        }
+
+        $router = $peer->router ?: Router::query()->where('host', $peer->vpn_ip)->first();
+        if (! $router || ! $router->is_active) {
+            return [
+                'ok' => false,
+                'synced' => false,
+                'created' => 0,
+                'existing' => 0,
+                'checked' => 0,
+                'error' => 'Router belum terdaftar atau nonaktif di Router & NAS.',
+            ];
+        }
+
+        if ($peer->router_id !== $router->id) {
+            $peer->update(['router_id' => $router->id]);
+        }
+
+        $this->profileSync->forgetCatalogCache();
+        $res = $this->profileSync->syncSystemProfilesToRouter($router);
+
+        if ($res['error'] === null) {
+            $peer->update(['profiles_synced_at' => now()]);
+
+            return [
+                'ok' => true,
+                'synced' => true,
+                'created' => (int) $res['created'],
+                'existing' => (int) $res['existing'],
+                'checked' => (int) $res['checked'],
+                'error' => null,
+            ];
+        }
+
+        return [
+            'ok' => false,
+            'synced' => false,
+            'created' => 0,
+            'existing' => 0,
+            'checked' => (int) $res['checked'],
+            'error' => (string) $res['error'],
+        ];
+    }
+
+    /**
+     * Background sweep for all RADIUS branch peers whose VPN tunnel was added before connecting,
+     * automatically pushing panel profiles as soon as each branch MikroTik comes online over VPN.
+     *
+     * @return array{pending: int, synced: int, created: int}
+     */
+    public function syncAllPendingBranchProfiles(): array
+    {
+        $pendingPeers = VpnPeer::query()
+            ->with('router')
+            ->where('is_active', true)
+            ->where(function ($q) {
+                $q->whereNull('purpose')->orWhere('purpose', 'radius');
+            })
+            ->whereNull('profiles_synced_at')
+            ->orderBy('id')
+            ->get();
+
+        $synced = 0;
+        $created = 0;
+
+        foreach ($pendingPeers as $peer) {
+            $res = $this->tryAutoSyncPeerProfiles($peer);
+            if ($res['synced']) {
+                $synced++;
+                $created += $res['created'];
+            }
+        }
+
+        return [
+            'pending' => $pendingPeers->count(),
+            'synced' => $synced,
+            'created' => $created,
         ];
     }
 
@@ -923,53 +1015,6 @@ class VpnHubService
             $lines[] = '/ppp aaa set use-radius=yes accounting=yes';
         } else {
             $lines[] = '/ppp aaa set use-radius=no';
-        }
-
-        // 4. Include all active system-managed profiles (rad-hs-* / rad-pppoe-*) so they exist immediately on paste
-        $allowedTypes = match ($peer->service_type) {
-            'hotspot' => ['hotspot'],
-            'pppoe' => ['pppoe'],
-            default => ['hotspot', 'pppoe'],
-        };
-
-        $packages = ServicePackage::query()
-            ->where('is_active', true)
-            ->whereIn('service_type', $allowedTypes)
-            ->whereNotNull('mikrotik_group')
-            ->where(function ($q) {
-                $q->where('mikrotik_group', 'like', MikrotikProfileSyncService::HOTSPOT_PREFIX.'%')
-                    ->orWhere('mikrotik_group', 'like', MikrotikProfileSyncService::PPPOE_PREFIX.'%');
-            })
-            ->orderBy('id')
-            ->get()
-            ->unique('mikrotik_group');
-
-        if ($packages->isNotEmpty()) {
-            $lines[] = '';
-            $lines[] = '# 4. Otomatis buat Profile Hotspot / PPPoE yang sudah ada di Panel RadiusOps';
-
-            foreach ($packages as $pkg) {
-                $groupName = addcslashes(trim((string) $pkg->mikrotik_group), '"\\$');
-                if ($groupName === '') {
-                    continue;
-                }
-
-                if (($pkg->service_type ?: 'hotspot') === 'hotspot' && str_starts_with((string) $pkg->mikrotik_group, MikrotikProfileSyncService::HOTSPOT_PREFIX)) {
-                    $cookieParams = $pkg->add_mac_cookie
-                        ? ' add-mac-cookie=yes mac-cookie-timeout="'.addcslashes(trim((string) ($pkg->mac_cookie_timeout ?: '3d 00:00:00')), '"\\$').'"'
-                        : ' add-mac-cookie=no';
-                    $lines[] = ":if ([:len [/ip hotspot user profile find name=\"{$groupName}\"]] = 0) do={ /ip hotspot user profile add name=\"{$groupName}\"{$cookieParams} }";
-                } elseif ($pkg->service_type === 'pppoe' && str_starts_with((string) $pkg->mikrotik_group, MikrotikProfileSyncService::PPPOE_PREFIX)) {
-                    $pppParams = ' only-one='.(((int) ($pkg->shared_users ?: 1) === 1) ? 'yes' : 'no');
-                    if (! empty($pkg->local_address)) {
-                        $pppParams .= ' local-address='.trim((string) $pkg->local_address);
-                    }
-                    if (! empty($pkg->remote_pool)) {
-                        $pppParams .= ' remote-address="'.addcslashes(trim((string) $pkg->remote_pool), '"\\$').'"';
-                    }
-                    $lines[] = ":if ([:len [/ppp profile find name=\"{$groupName}\"]] = 0) do={ /ppp profile add name=\"{$groupName}\"{$pppParams} }";
-                }
-            }
         }
 
         return implode("\n", $lines);

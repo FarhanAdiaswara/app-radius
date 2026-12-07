@@ -28,6 +28,7 @@ class VpnPeer extends Model
         'nat_api_port',
         'coa_port',
         'synced_to_chr',
+        'profiles_synced_at',
         'is_active',
         'notes',
     ];
@@ -46,6 +47,7 @@ class VpnPeer extends Model
             'nat_api_port' => 'integer',
             'coa_port' => 'integer',
             'synced_to_chr' => 'boolean',
+            'profiles_synced_at' => 'datetime',
             'is_active' => 'boolean',
             'wg_private_key' => 'encrypted',
             'ppp_password' => 'encrypted',

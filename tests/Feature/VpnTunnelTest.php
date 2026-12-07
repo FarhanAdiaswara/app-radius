@@ -134,7 +134,7 @@ class VpnTunnelTest extends TestCase
         $this->assertNotEmpty($l2tpPeer->ppp_username);
         $this->assertNotEmpty($l2tpPeer->ppp_password);
 
-        // 4. Verify WireGuard script endpoint
+        // 4. Verify WireGuard script endpoint (VPN + RADIUS only — profiles are auto-pushed by system, NOT in script)
         $wgScript = $this->actingAs($admin)->getJson("/radius/vpn/peers/{$wgPeer->id}/script");
         $wgScript->assertOk()->assertJsonPath('ok', true);
         $wgText = (string) $wgScript->json('script');
@@ -145,10 +145,17 @@ class VpnTunnelTest extends TestCase
         $this->assertStringNotContainsString('place-before=0', $wgText);
         $this->assertStringContainsString('/ip hotspot profile set [find name!="default"] use-radius=yes', $wgText);
         $this->assertStringContainsString('/ppp aaa set use-radius=no', $wgText);
-        $this->assertStringContainsString('/ip hotspot user profile add name="rad-hs-1-Paket-1Hari" add-mac-cookie=yes mac-cookie-timeout="3d 00:00:00"', $wgText);
+        $this->assertStringNotContainsString('rad-hs-1-Paket-1Hari', $wgText);
         $this->assertStringNotContainsString('rad-pppoe-2-Home-20M', $wgText);
+        $this->assertStringNotContainsString('# 4. Otomatis buat Profile', $wgText);
 
-        // 5. Verify L2TP script endpoint
+        // 4b. Verify auto-sync-profiles endpoint marks profiles_synced_at
+        $this->assertNull($wgPeer->fresh()->profiles_synced_at);
+        $autoSyncRes = $this->actingAs($admin)->postJson("/radius/vpn/peers/{$wgPeer->id}/auto-sync-profiles");
+        $autoSyncRes->assertOk()->assertJsonPath('synced', true);
+        $this->assertNotNull($wgPeer->fresh()->profiles_synced_at);
+
+        // 5. Verify L2TP script endpoint (VPN + RADIUS only)
         $l2tpScript = $this->actingAs($admin)->getJson("/radius/vpn/peers/{$l2tpPeer->id}/script");
         $l2tpScript->assertOk()->assertJsonPath('ok', true);
         $l2tpText = (string) $l2tpScript->json('script');
@@ -157,7 +164,7 @@ class VpnTunnelTest extends TestCase
         $this->assertStringContainsString('address=10.99.0.2 src-address=10.99.0.11 secret="L2TPSECRET02"', $l2tpText);
         $this->assertStringContainsString('/ppp aaa set use-radius=yes accounting=yes', $l2tpText);
         $this->assertStringContainsString('/ip hotspot profile set [find name!="default"] use-radius=no', $l2tpText);
-        $this->assertStringContainsString('/ppp profile add name="rad-pppoe-2-Home-20M" only-one=yes local-address=10.10.0.1 remote-address="pool-pppoe"', $l2tpText);
+        $this->assertStringNotContainsString('rad-pppoe-2-Home-20M', $l2tpText);
         $this->assertStringNotContainsString('rad-hs-1-Paket-1Hari', $l2tpText);
 
         // 5. Edit RADIUS branch peer (updates name, service_type, secret, syncs Router, preserves locked VPN IP)

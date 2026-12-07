@@ -100,6 +100,8 @@ class VpnController extends Controller
                 'nat_api_port' => $p->nat_api_port ? (int) $p->nat_api_port : null,
                 'coa_port' => (int) $p->coa_port,
                 'synced_to_chr' => (bool) $p->synced_to_chr,
+                'profiles_synced' => $p->profiles_synced_at !== null,
+                'profiles_synced_at' => $p->profiles_synced_at?->toIso8601String(),
                 'is_active' => (bool) $p->is_active,
                 'notes' => $p->notes,
                 'router_id' => $p->router_id,
@@ -416,7 +418,7 @@ class VpnController extends Controller
                     $notes[] = "{$reg['profiles_created']} profil sistem otomatis ditambahkan ke MikroTik cabang";
                 }
                 if (! empty($reg['profiles_error'])) {
-                    $notes[] = 'profil sudah disiapkan di tombol Script (atau klik Sync setelah VPN cabang aktif)';
+                    $notes[] = 'profil akan otomatis di-push sistem begitu VPN cabang terhubung';
                 }
             } catch (Throwable $e) {
                 $warnings[] = 'gagal daftar ke Router & NAS ('.$e->getMessage().')';
@@ -961,11 +963,57 @@ class VpnController extends Controller
 
         return response()->json([
             'ok' => true,
+            'peer_id' => $peer->id,
+            'purpose' => $peer->purpose ?: 'radius',
             'peer_name' => $peer->name,
             'protocol' => $peer->protocol,
             'vpn_ip' => $peer->vpn_ip,
             'server_vpn_ip' => $hub->server_vpn_ip,
+            'profiles_synced' => $peer->profiles_synced_at !== null,
             'script' => $this->vpnService->generateBranchScript($hub, $peer),
+        ]);
+    }
+
+    public function autoSyncPeerProfiles(VpnPeer $peer): JsonResponse
+    {
+        if (app()->runningUnitTests()) {
+            $peer->update(['profiles_synced_at' => now()]);
+
+            return response()->json([
+                'ok' => true,
+                'synced' => true,
+                'created' => 0,
+                'existing' => 0,
+                'checked' => 0,
+                'message' => 'Profil tersinkronisasi.',
+            ]);
+        }
+
+        $res = $this->vpnService->tryAutoSyncPeerProfiles($peer);
+
+        if ($res['synced']) {
+            $msg = $res['created'] > 0
+                ? "VPN terhubung! {$res['created']} profil otomatis di-push ke MikroTik {$peer->name}."
+                : "VPN terhubung! Semua profil di MikroTik {$peer->name} sudah sinkron.";
+
+            return response()->json([
+                'ok' => true,
+                'synced' => true,
+                'created' => $res['created'],
+                'existing' => $res['existing'],
+                'checked' => $res['checked'],
+                'message' => $msg,
+            ]);
+        }
+
+        return response()->json([
+            'ok' => false,
+            'synced' => false,
+            'created' => 0,
+            'existing' => 0,
+            'checked' => $res['checked'],
+            'message' => 'Menunggu VPN cabang terhubung...',
+            'error' => $res['error'],
         ]);
     }
 

@@ -1,5 +1,9 @@
 # Changelog — RadiusOps (app-radius)
 
+## [1.6.2] - 2026-12-07
+### Penyempurnaan
+- **Script MikroTik Cabang Bersih & Auto-Push Profil by System**: Blok pembuatan profil (`# 4. Otomatis buat Profile...`) dihapus dari script copy-paste agar script fokus ke VPN + RADIUS saja. Begitu VPN cabang aktif setelah script di-paste, sistem otomatis mendeteksi koneksi via API (live watcher di panel + background scheduler `vpn:sync-pending-profiles` tiap menit) lalu langsung melakukan push seluruh profil Hotspot/PPPoE secara otomatis.
+
 ## [1.6.1] - 2026-12-07
 ### Penyempurnaan
 - **Alokasi Sistem 100% Otomatis**: IP VPN statis dan **Port Publik CHR acak** (`20000–59999`) kini ditetapkan sepenuhnya oleh sistem (tanpa input manual) agar bebas bentrok IP maupun port serta lebih aman dari port scanner.

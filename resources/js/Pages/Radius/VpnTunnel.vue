@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
 import {
     Activity,
@@ -84,7 +84,12 @@ const editingPortForward = ref(null);
 const showScriptModal = ref(false);
 const scriptData = ref(null);
 const loadingScript = ref(false);
+const scriptSyncState = ref('idle'); // 'idle' | 'watching' | 'synced'
+const scriptSyncMessage = ref('');
 const copiedKey = ref('');
+let scriptPollTimer = null;
+let pendingPollTimer = null;
+let pendingPollBusy = false;
 
 // Search per tab
 const searchRadius = ref('');
@@ -609,9 +614,75 @@ const submitPortForward = () => {
     });
 };
 
+const stopScriptPoll = () => {
+    if (scriptPollTimer) {
+        clearInterval(scriptPollTimer);
+        scriptPollTimer = null;
+    }
+};
+
+const runAutoSyncPeerProfiles = async (peerId, silent = false) => {
+    try {
+        const res = await fetch(`/radius/vpn/peers/${peerId}/auto-sync-profiles`, {
+            method: 'POST',
+            headers: {
+                Accept: 'application/json',
+                'X-CSRF-TOKEN': csrfToken(),
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            credentials: 'same-origin',
+        });
+        const data = await res.json();
+        if (res.ok && data?.synced) {
+            if (scriptData.value && scriptData.value.peer_id === peerId) {
+                scriptData.value.profiles_synced = true;
+                scriptSyncState.value = 'synced';
+                scriptSyncMessage.value = data.message || 'Profil otomatis tersinkron ke MikroTik!';
+                stopScriptPoll();
+            }
+            if (!silent || data.created > 0) {
+                toast.success(data.message || 'Profil otomatis di-push ke MikroTik cabang!');
+            }
+            router.reload({ only: ['peers'], preserveScroll: true });
+            return true;
+        }
+    } catch {
+        // Ignore transient network errors while waiting for branch VPN to come up
+    }
+    return false;
+};
+
+const startScriptProfileWatcher = (data) => {
+    stopScriptPoll();
+    if (!data || data.purpose === 'remote') {
+        scriptSyncState.value = 'idle';
+        scriptSyncMessage.value = '';
+        return;
+    }
+    if (data.profiles_synced) {
+        scriptSyncState.value = 'synced';
+        scriptSyncMessage.value = 'Profil sistem RadiusOps sudah tersinkron di MikroTik cabang ini.';
+        return;
+    }
+
+    scriptSyncState.value = 'watching';
+    scriptSyncMessage.value = 'Menunggu VPN cabang terhubung... Sistem akan otomatis push profil Hotspot/PPPoE begitu VPN aktif.';
+
+    scriptPollTimer = setInterval(async () => {
+        if (!showScriptModal.value || !scriptData.value || scriptData.value.profiles_synced) {
+            stopScriptPoll();
+            return;
+        }
+        await runAutoSyncPeerProfiles(scriptData.value.peer_id, false);
+    }, 5000);
+};
+
 const openScriptModal = async (peer) => {
+    stopScriptPoll();
     loadingScript.value = true;
     scriptData.value = null;
+    scriptSyncState.value = 'idle';
+    scriptSyncMessage.value = '';
     showScriptModal.value = true;
     try {
         const res = await fetch(`/radius/vpn/peers/${peer.id}/script`, {
@@ -623,6 +694,7 @@ const openScriptModal = async (peer) => {
             throw new Error(data.message || 'Gagal mengambil script.');
         }
         scriptData.value = data;
+        startScriptProfileWatcher(data);
     } catch (err) {
         toast.error(err.message || 'Gagal memuat script MikroTik.');
         showScriptModal.value = false;
@@ -630,6 +702,36 @@ const openScriptModal = async (peer) => {
         loadingScript.value = false;
     }
 };
+
+const closeScriptModal = () => {
+    stopScriptPoll();
+    showScriptModal.value = false;
+};
+
+onMounted(() => {
+    pendingPollTimer = setInterval(async () => {
+        if (pendingPollBusy || showScriptModal.value) return;
+        const pending = props.peers.filter((p) => p.in_nas && !p.profiles_synced && p.is_active);
+        if (pending.length === 0) return;
+
+        pendingPollBusy = true;
+        try {
+            for (const p of pending) {
+                await runAutoSyncPeerProfiles(p.id, false);
+            }
+        } finally {
+            pendingPollBusy = false;
+        }
+    }, 10000);
+});
+
+onBeforeUnmount(() => {
+    stopScriptPoll();
+    if (pendingPollTimer) {
+        clearInterval(pendingPollTimer);
+        pendingPollTimer = null;
+    }
+});
 
 const syncPeer = (peer) => {
     router.post(`/radius/vpn/peers/${peer.id}/sync`, {}, { preserveScroll: true });
@@ -1419,6 +1521,16 @@ watch(
                                                 class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#562FD6]/10 text-[#562FD6] dark:text-[#A78BFA]"
                                             >
                                                 NAS Aktif
+                                            </span>
+                                            <span
+                                                v-if="peer.in_nas"
+                                                class="px-2 py-0.5 rounded-md text-[10px] font-bold"
+                                                :class="peer.profiles_synced
+                                                    ? 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-300'
+                                                    : 'bg-slate-200/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400'"
+                                                :title="peer.profiles_synced ? 'Profil sistem RadiusOps sudah ter-push ke MikroTik' : 'Menunggu VPN aktif untuk auto-push profil'"
+                                            >
+                                                {{ peer.profiles_synced ? 'Profil OK' : 'Menunggu VPN' }}
                                             </span>
                                         </div>
                                     </td>
@@ -2346,7 +2458,7 @@ watch(
             title="Script Konfigurasi MikroTik Client"
             :subtitle="scriptData ? `${scriptData.peer_name} (${scriptData.vpn_ip} • ${scriptData.protocol?.toUpperCase()})` : 'Memuat script...'"
             icon-bg="bg-[#562FD6]/10 text-[#562FD6] dark:text-[#A78BFA]"
-            @close="showScriptModal = false"
+            @close="closeScriptModal"
         >
             <template #icon>
                 <Terminal class="w-5 h-5" />
@@ -2371,7 +2483,23 @@ watch(
                     </button>
                 </div>
 
-                <pre class="p-4 rounded-2xl bg-[#0B1020] text-slate-100 font-mono text-[11px] leading-relaxed overflow-x-auto max-h-[60vh] border border-slate-800 select-all whitespace-pre">{{ scriptData.script }}</pre>
+                <pre class="p-4 rounded-2xl bg-[#0B1020] text-slate-100 font-mono text-[11px] leading-relaxed overflow-x-auto max-h-[55vh] border border-slate-800 select-all whitespace-pre">{{ scriptData.script }}</pre>
+
+                <!-- Live Auto-Push Profile Status (RADIUS branch peers only) -->
+                <div
+                    v-if="scriptSyncState === 'watching'"
+                    class="rounded-2xl border border-[#562FD6]/25 bg-[#562FD6]/5 dark:bg-[#562FD6]/10 px-4 py-3 flex items-center gap-2.5 text-xs text-[#562FD6] dark:text-[#A78BFA]"
+                >
+                    <Loader2 class="w-4 h-4 animate-spin shrink-0" />
+                    <span>{{ scriptSyncMessage }}</span>
+                </div>
+                <div
+                    v-else-if="scriptSyncState === 'synced'"
+                    class="rounded-2xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-3 flex items-center gap-2.5 text-xs text-emerald-700 dark:text-emerald-300 font-semibold"
+                >
+                    <CheckCircle2 class="w-4 h-4 shrink-0" />
+                    <span>{{ scriptSyncMessage }}</span>
+                </div>
             </div>
         </AppModal>
     </AppLayout>

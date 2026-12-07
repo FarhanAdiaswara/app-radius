@@ -70,6 +70,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/vpn/remote-peers', [VpnController::class, 'storeRemotePeer'])->name('vpn.remote-peers.store');
         Route::put('/vpn/peers/{peer}', [VpnController::class, 'updatePeer'])->name('vpn.peers.update');
         Route::post('/vpn/peers/{peer}/sync', [VpnController::class, 'syncPeer'])->name('vpn.peers.sync');
+        Route::post('/vpn/peers/{peer}/auto-sync-profiles', [VpnController::class, 'autoSyncPeerProfiles'])->name('vpn.peers.auto-sync-profiles');
         Route::post('/vpn/peers/{peer}/toggle', [VpnController::class, 'togglePeer'])->name('vpn.peers.toggle');
         Route::get('/vpn/peers/{peer}/script', [VpnController::class, 'peerScript'])->name('vpn.peers.script');
         Route::delete('/vpn/peers/{peer}', [VpnController::class, 'destroyPeer'])->name('vpn.peers.destroy');

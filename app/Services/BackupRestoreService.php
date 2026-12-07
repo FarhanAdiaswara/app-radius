@@ -3,14 +3,7 @@
 namespace App\Services;
 
 use App\Models\AppSetting;
-use App\Models\HotspotLogo;
-use App\Models\Invoice;
-use App\Models\PppoeUser;
 use App\Models\Router;
-use App\Models\ServicePackage;
-use App\Models\User;
-use App\Models\Voucher;
-use App\Models\VoucherTemplate;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -46,16 +39,28 @@ class BackupRestoreService
      */
     public function summary(): array
     {
+        // Single SQL round-trip for all local panel table counts (instead of 8 separate COUNT queries)
+        $countsRow = DB::selectOne('
+            SELECT
+                (SELECT COUNT(*) FROM routers) AS routers,
+                (SELECT COUNT(*) FROM service_packages) AS profiles,
+                (SELECT COUNT(*) FROM vouchers) AS vouchers,
+                (SELECT COUNT(*) FROM pppoe_users) AS pppoe_users,
+                (SELECT COUNT(*) FROM voucher_templates) AS templates,
+                (SELECT COUNT(*) FROM hotspot_logos) AS logos,
+                (SELECT COUNT(*) FROM app_settings) AS settings,
+                (SELECT COUNT(*) FROM users) AS users
+        ');
+
         $panel = [
-            'routers' => Router::query()->count(),
-            'profiles' => ServicePackage::query()->count(),
-            'vouchers' => Voucher::query()->count(),
-            'pppoe_users' => PppoeUser::query()->count(),
-            'templates' => VoucherTemplate::query()->count(),
-            'logos' => HotspotLogo::query()->count(),
-            'settings' => AppSetting::query()->count(),
-            'invoices' => Invoice::query()->count(),
-            'users' => User::query()->count(),
+            'routers' => (int) ($countsRow->routers ?? 0),
+            'profiles' => (int) ($countsRow->profiles ?? 0),
+            'vouchers' => (int) ($countsRow->vouchers ?? 0),
+            'pppoe_users' => (int) ($countsRow->pppoe_users ?? 0),
+            'templates' => (int) ($countsRow->templates ?? 0),
+            'logos' => (int) ($countsRow->logos ?? 0),
+            'settings' => (int) ($countsRow->settings ?? 0),
+            'users' => (int) ($countsRow->users ?? 0),
         ];
 
         $radiusConnected = true;
@@ -150,7 +155,6 @@ class BackupRestoreService
             'pppoe_users' => $this->dumpTable('pppoe_users'),
             'voucher_templates' => $this->dumpTable('voucher_templates'),
             'hotspot_logos' => $this->dumpTable('hotspot_logos'),
-            'invoices' => $this->dumpTable('invoices'),
         ];
 
         if ($includeUsers) {
@@ -215,7 +219,6 @@ class BackupRestoreService
                 'hotspot_logos' => count($panelData['hotspot_logos']),
                 'logo_files' => count($logoFiles),
                 'app_settings' => count($panelData['app_settings']),
-                'invoices' => count($panelData['invoices']),
                 'users' => count($panelData['users'] ?? []),
                 'radcheck' => count($radiusData['radcheck'] ?? []),
                 'radusergroup' => count($radiusData['radusergroup'] ?? []),
@@ -378,9 +381,8 @@ class BackupRestoreService
                 }
                 $restoredPanelCounts['voucher_templates'] = $this->replaceTable('voucher_templates', $templateRows);
 
-                // Hotspot Logos metadata & Invoices
+                // Hotspot Logos metadata
                 $restoredPanelCounts['hotspot_logos'] = $this->replaceTable('hotspot_logos', $panel['hotspot_logos'] ?? []);
-                $restoredPanelCounts['invoices'] = $this->replaceTable('invoices', $panel['invoices'] ?? []);
 
                 // Optional: Admin/Operator Users
                 if ($restoreUsers && ! empty($panel['users']) && is_array($panel['users'])) {

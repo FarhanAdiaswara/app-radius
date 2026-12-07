@@ -208,7 +208,6 @@ class BackupRestoreTest extends TestCase
                     ],
                 ],
                 'hotspot_logos' => [],
-                'invoices' => [],
             ],
             'radius' => [],
             'files' => [

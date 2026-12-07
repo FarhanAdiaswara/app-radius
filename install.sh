@@ -380,6 +380,12 @@ else
     log_info "Tabel FreeRADIUS sudah ada di '${RAD_DB_NAME}', skip impor schema."
 fi
 
+# Add helpful FreeRADIUS performance index on radcheck(attribute) if not present
+HAS_RADCHECK_ATTR_IDX="$(mysql -N -B -e "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='${RAD_DB_NAME}' AND table_name='radcheck' AND index_name='idx_radcheck_attribute';")"
+if [[ "$HAS_RADCHECK_ATTR_IDX" == "0" ]]; then
+    mysql "${RAD_DB_NAME}" -e "CREATE INDEX idx_radcheck_attribute ON radcheck (attribute);" || true
+fi
+
 # ==============================================================================
 # 5. Configure FreeRADIUS SQL Module, NAS Clients & Sites
 # ==============================================================================

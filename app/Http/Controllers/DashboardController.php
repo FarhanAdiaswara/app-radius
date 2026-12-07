@@ -3,16 +3,14 @@
 namespace App\Http\Controllers;
 
 use App\Models\AppSetting;
-use App\Models\PppoeUser;
 use App\Models\Radius\Nas;
 use App\Models\Radius\Radacct;
 use App\Models\Radius\Radcheck;
 use App\Models\Router;
 use App\Models\ServicePackage;
-use App\Models\Voucher;
-use App\Models\VoucherTemplate;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 use Throwable;
@@ -33,18 +31,24 @@ class DashboardController extends Controller
 
         $hotspotProfiles = (int) ($profileCounts['hotspot'] ?? 0);
         $pppoeProfiles = (int) ($profileCounts['pppoe'] ?? 0);
-        $vouchersCount = Voucher::query()->count();
-        $pppoeUsersCount = PppoeUser::query()->count();
+
+        // Combine standalone table counts into 1 single SQL round-trip
+        $localCounts = DB::selectOne('
+            SELECT
+                (SELECT COUNT(*) FROM vouchers) AS vouchers_count,
+                (SELECT COUNT(*) FROM pppoe_users) AS pppoe_users_count,
+                (SELECT COUNT(*) FROM voucher_templates) AS templates_count
+        ');
 
         $stats = [
             'profiles_count' => $hotspotProfiles + $pppoeProfiles,
             'hotspot_profiles_count' => $hotspotProfiles,
             'pppoe_profiles_count' => $pppoeProfiles,
-            'vouchers_count' => $vouchersCount,
-            'pppoe_users_count' => $pppoeUsersCount,
+            'vouchers_count' => (int) ($localCounts->vouchers_count ?? 0),
+            'pppoe_users_count' => (int) ($localCounts->pppoe_users_count ?? 0),
             'routers_count' => $routers->count(),
             'active_routers_count' => $routers->where('is_active', true)->count(),
-            'templates_count' => VoucherTemplate::query()->count(),
+            'templates_count' => (int) ($localCounts->templates_count ?? 0),
             'active_sessions_count' => 0,
             'active_hotspot_count' => 0,
             'active_pppoe_count' => 0,
@@ -103,27 +107,26 @@ class DashboardController extends Controller
                 } else {
                     $stats['active_hotspot_count']++;
                 }
-                $stats['total_traffic_bytes'] += (int) ($row->acctinputoctets ?? 0) + (int) ($row->acctoutputoctets ?? 0);
+                $inputOctets = (int) ($row->acctinputoctets ?? 0);
+                $outputOctets = (int) ($row->acctoutputoctets ?? 0);
+                $stats['total_traffic_bytes'] += $inputOctets + $outputOctets;
+
+                if (count($recentSessions) < 6) {
+                    $nasIp = $row->nasipaddress ?: '-';
+                    $recentSessions[] = [
+                        'id' => $row->radacctid,
+                        'username' => $row->username,
+                        'service_type' => $isPppoe ? 'pppoe' : 'hotspot',
+                        'framed_ip' => $row->framedipaddress ?: '-',
+                        'caller_id' => $row->callingstationid ?: '-',
+                        'nas_ip' => $nasIp,
+                        'nas_name' => $routerNameByHost[$nasIp] ?? $nasIp,
+                        'started_at' => $row->acctstarttime?->toIso8601String(),
+                        'input_octets' => $inputOctets,
+                        'output_octets' => $outputOctets,
+                    ];
+                }
             }
-
-            $recentSessions = $activeRows->take(6)->map(function (Radacct $row) use ($routerNameByHost): array {
-                $haystack = strtolower(implode(' ', array_filter([$row->framedprotocol, $row->servicetype, $row->nasporttype, $row->nasportid])));
-                $isPppoe = str_contains($haystack, 'ppp') || str_contains($haystack, 'framed-user');
-                $nasIp = $row->nasipaddress ?: '-';
-
-                return [
-                    'id' => $row->radacctid,
-                    'username' => $row->username,
-                    'service_type' => $isPppoe ? 'pppoe' : 'hotspot',
-                    'framed_ip' => $row->framedipaddress ?: '-',
-                    'caller_id' => $row->callingstationid ?: '-',
-                    'nas_ip' => $nasIp,
-                    'nas_name' => $routerNameByHost[$nasIp] ?? $nasIp,
-                    'started_at' => $row->acctstarttime?->toIso8601String(),
-                    'input_octets' => (int) ($row->acctinputoctets ?? 0),
-                    'output_octets' => (int) ($row->acctoutputoctets ?? 0),
-                ];
-            })->values()->all();
 
             // Populate 14-day session counts via cached SQL aggregation (30s TTL)
             $since = Carbon::today()->subDays(13)->startOfDay();

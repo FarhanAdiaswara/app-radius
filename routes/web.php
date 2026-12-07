@@ -13,7 +13,6 @@ use App\Http\Controllers\Radius\SessionController;
 use App\Http\Controllers\Radius\StatusController;
 use App\Http\Controllers\Radius\TemplateController;
 use App\Http\Controllers\Radius\VoucherController;
-use App\Http\Controllers\RouterController;
 use Illuminate\Support\Facades\Route;
 
 // Public Mikhmon-compatible Status Endpoint (embeddable iframe & CORS JSON for MikroTik Login Page)
@@ -128,9 +127,4 @@ Route::middleware('auth')->group(function () {
             ->middleware('throttle:5,1')
             ->name('backup.restore');
     });
-
-    // MikroTik NAS / Router Management
-    Route::post('/routers', [RouterController::class, 'store'])->name('routers.store');
-    Route::put('/routers/{router}', [RouterController::class, 'update'])->name('routers.update');
-    Route::delete('/routers/{router}', [RouterController::class, 'destroy'])->name('routers.destroy');
 });

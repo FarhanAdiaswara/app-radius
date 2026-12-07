@@ -66,7 +66,10 @@ class PhaseTwoModulesTest extends TestCase
         Storage::fake('public');
         $admin = $this->createAdmin();
 
-        $file = UploadedFile::fake()->create('hans-logo.svg', 12, 'image/svg+xml');
+        $pngBytes = base64_decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+        );
+        $file = UploadedFile::fake()->createWithContent('hans-logo.png', $pngBytes);
 
         $this->actingAs($admin)
             ->post('/radius/logos', [

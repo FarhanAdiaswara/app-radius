@@ -5,6 +5,7 @@ import {
     Activity,
     Check,
     CheckCircle2,
+    ChevronDown,
     Code2,
     Copy,
     Eye,
@@ -19,6 +20,7 @@ import {
     RefreshCw,
     Save,
     Server,
+    Settings2,
     Shield,
     Terminal,
     Trash2,
@@ -51,6 +53,8 @@ const checkingStatus = ref(false);
 const syncingHub = ref(false);
 const showHubApiPass = ref(false);
 const showIpsecPass = ref(false);
+const showHubForm = ref(!props.hub);
+const showAdvancedHub = ref(false);
 const showPeerModal = ref(false);
 const showScriptModal = ref(false);
 const scriptData = ref(null);
@@ -115,7 +119,7 @@ const peerForm = useForm({
 });
 
 const inputClass =
-    'w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0e1427] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#562FD6]/30';
+    'w-full h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0e1427] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#562FD6]/30 focus:border-[#562FD6]/50 transition-colors';
 
 const copyText = async (text, key) => {
     try {
@@ -150,6 +154,7 @@ const saveHub = () => {
         onSuccess: () => {
             hubForm.api_password = '';
             hubForm.l2tp_ipsec_secret = '';
+            showHubForm.value = false;
         },
     });
 };
@@ -421,23 +426,33 @@ const protocolBadge = (proto) => {
             </div>
 
             <!-- Section 1: Konfigurasi CHR VPN Hub & Kontrol Tunnel VM -->
-            <div class="rounded-2xl bg-white dark:bg-[#141a33] border border-slate-200/80 dark:border-slate-800/80 p-6 shadow-xs space-y-5">
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="rounded-2xl bg-white dark:bg-[#141a33] border border-slate-200/80 dark:border-slate-800/80 shadow-xs overflow-hidden">
+                <!-- Header & Primary Actions -->
+                <div class="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800/80">
                     <div>
                         <h2 class="text-base font-bold text-slate-900 dark:text-white">
                             1. Konfigurasi MikroTik CHR (VPN Hub) &amp; Koneksi VM
                         </h2>
-                        <p class="text-xs text-slate-500 dark:text-slate-400">
-                            Panel otomatis membuat server WireGuard (ROS v7) &amp; L2TP/SSTP (ROS v6/v7) di CHR via API, lalu menghubungkan VM RadiusOps ke CHR.
+                        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            Otomatis membuat WireGuard (ROS v7), PPP Profile khusus, L2TP/SSTP, &amp; SRCNAT di CHR via API.
                         </p>
                     </div>
 
-                    <div v-if="hub" class="flex flex-wrap items-center gap-2">
+                    <div v-if="hub" class="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                            type="button"
+                            @click="showHubForm = !showHubForm"
+                            class="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                        >
+                            <Settings2 class="w-3.5 h-3.5 text-[#562FD6] dark:text-[#A78BFA]" />
+                            <span>{{ showHubForm ? 'Tutup Form' : 'Edit Hub' }}</span>
+                        </button>
+
                         <button
                             type="button"
                             :disabled="syncingHub"
                             @click="syncHubToChr"
-                            class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                            class="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer transition-colors disabled:opacity-60"
                         >
                             <Loader2 v-if="syncingHub" class="w-3.5 h-3.5 animate-spin" />
                             <RefreshCw v-else class="w-3.5 h-3.5" />
@@ -449,7 +464,7 @@ const protocolBadge = (proto) => {
                             type="button"
                             :disabled="connectingVm"
                             @click="connectVm"
-                            class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-105 shadow-sm cursor-pointer disabled:opacity-60"
+                            class="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-105 shadow-sm cursor-pointer disabled:opacity-60 transition-all"
                         >
                             <Loader2 v-if="connectingVm" class="w-3.5 h-3.5 animate-spin" />
                             <Link2 v-else class="w-3.5 h-3.5" />
@@ -461,7 +476,7 @@ const protocolBadge = (proto) => {
                             type="button"
                             :disabled="connectingVm"
                             @click="disconnectVm"
-                            class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 cursor-pointer disabled:opacity-60"
+                            class="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 cursor-pointer disabled:opacity-60 transition-colors"
                         >
                             <Unlink class="w-3.5 h-3.5" />
                             <span>Putus VPN VM</span>
@@ -469,159 +484,267 @@ const protocolBadge = (proto) => {
                     </div>
                 </div>
 
-                <form @submit.prevent="saveHub" class="space-y-4">
-                    <div class="grid grid-cols-1 sm:grid-cols-12 gap-3.5">
-                        <div class="sm:col-span-4">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Nama VPN Hub *</label>
-                            <input v-model="hubForm.name" type="text" required :class="inputClass" placeholder="CHR-Jakarta-Hub" />
-                        </div>
-                        <div class="sm:col-span-4">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">IP Publik / Domain CHR *</label>
-                            <input v-model="hubForm.public_host" type="text" required :class="[inputClass, 'font-mono']" placeholder="103.x.x.x atau chr.domain.com" />
-                            <p v-if="hubForm.errors.public_host" class="text-[11px] text-rose-500 mt-1">{{ hubForm.errors.public_host }}</p>
-                        </div>
-                        <div class="sm:col-span-4">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Protokol Tunnel VM → CHR *</label>
-                            <AppSelect v-model="hubForm.vm_protocol" :options="vmProtocolOptions" />
+                <div class="p-5 sm:p-6 space-y-5">
+                    <!-- Compact Hub Summary (shown when configured and form is collapsed) -->
+                    <div v-if="hub && !showHubForm" class="space-y-4">
+                        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                            <div class="rounded-xl bg-slate-50 dark:bg-[#0e1427] border border-slate-200/70 dark:border-slate-800 p-3">
+                                <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">Host &amp; API CHR</div>
+                                <div class="text-xs font-bold font-mono text-slate-900 dark:text-white mt-1 truncate">{{ hub.public_host }}:{{ hub.api_port }}</div>
+                                <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">User: {{ hub.api_username }}</div>
+                            </div>
+                            <div class="rounded-xl bg-slate-50 dark:bg-[#0e1427] border border-slate-200/70 dark:border-slate-800 p-3">
+                                <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">Tunnel VM → CHR</div>
+                                <div class="text-xs font-bold text-slate-900 dark:text-white mt-1 uppercase">{{ hub.vm_protocol }}</div>
+                                <div class="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">{{ hub.wg_interface }} • UDP {{ hub.wg_port }}</div>
+                            </div>
+                            <div class="rounded-xl bg-slate-50 dark:bg-[#0e1427] border border-slate-200/70 dark:border-slate-800 p-3">
+                                <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">Subnet &amp; IP</div>
+                                <div class="text-xs font-bold font-mono text-slate-900 dark:text-white mt-1">{{ hub.subnet }}</div>
+                                <div class="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">CHR {{ hub.hub_vpn_ip }} • VM {{ hub.server_vpn_ip }}</div>
+                            </div>
+                            <div class="rounded-xl bg-slate-50 dark:bg-[#0e1427] border border-slate-200/70 dark:border-slate-800 p-3">
+                                <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">PPP Profile Khusus</div>
+                                <div class="text-xs font-bold font-mono text-slate-900 dark:text-white mt-1 truncate">{{ hub.ppp_profile }}</div>
+                                <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">L2TP/SSTP siap di CHR</div>
+                            </div>
                         </div>
 
-                        <div class="sm:col-span-3">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Port API CHR *</label>
-                            <input v-model.number="hubForm.api_port" type="number" min="1" max="65535" required :class="[inputClass, 'font-mono']" />
+                        <!-- WireGuard Public Keys with 1-click Copy -->
+                        <div
+                            v-if="hub.chr_wg_public_key || hub.server_wg_public_key"
+                            class="grid grid-cols-1 md:grid-cols-2 gap-3"
+                        >
+                            <div class="rounded-xl bg-slate-50/80 dark:bg-[#0e1427] border border-slate-200/70 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                                <div class="min-w-0">
+                                    <div class="text-[10.5px] font-semibold text-slate-400 flex items-center gap-1">
+                                        <KeyRound class="w-3 h-3 text-cyan-500" /> CHR WireGuard Public Key
+                                    </div>
+                                    <code class="block font-mono text-[11px] text-slate-700 dark:text-slate-200 truncate mt-0.5">{{ hub.chr_wg_public_key || 'Klik Sync ke CHR' }}</code>
+                                </div>
+                                <button
+                                    v-if="hub.chr_wg_public_key"
+                                    type="button"
+                                    @click="copyText(hub.chr_wg_public_key, 'chr-pub')"
+                                    class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                                    title="Salin Public Key CHR"
+                                >
+                                    <Check v-if="copiedKey === 'chr-pub'" class="w-3.5 h-3.5 text-emerald-500" />
+                                    <Copy v-else class="w-3.5 h-3.5" />
+                                </button>
+                            </div>
+
+                            <div class="rounded-xl bg-slate-50/80 dark:bg-[#0e1427] border border-slate-200/70 dark:border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                                <div class="min-w-0">
+                                    <div class="text-[10.5px] font-semibold text-slate-400 flex items-center gap-1">
+                                        <KeyRound class="w-3 h-3 text-indigo-500" /> VM RadiusOps WireGuard Public Key
+                                    </div>
+                                    <code class="block font-mono text-[11px] text-slate-700 dark:text-slate-200 truncate mt-0.5">{{ hub.server_wg_public_key }}</code>
+                                </div>
+                                <button
+                                    v-if="hub.server_wg_public_key"
+                                    type="button"
+                                    @click="copyText(hub.server_wg_public_key, 'vm-pub')"
+                                    class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                                    title="Salin Public Key VM"
+                                >
+                                    <Check v-if="copiedKey === 'vm-pub'" class="w-3.5 h-3.5 text-emerald-500" />
+                                    <Copy v-else class="w-3.5 h-3.5" />
+                                </button>
+                            </div>
                         </div>
-                        <div class="sm:col-span-3">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Username API CHR *</label>
-                            <input v-model="hubForm.api_username" type="text" required :class="inputClass" />
+                    </div>
+
+                    <!-- Structured Edit Form (grouped cleanly into aligned sections) -->
+                    <form v-if="showHubForm" @submit.prevent="saveHub" class="space-y-4">
+                        <!-- Group A: Koneksi API CHR -->
+                        <div class="rounded-xl bg-slate-50/70 dark:bg-[#0e1427]/80 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3.5">
+                            <div class="flex items-center gap-2">
+                                <span class="w-5 h-5 rounded-md bg-[#562FD6]/15 text-[#562FD6] dark:text-[#A78BFA] text-[11px] font-extrabold flex items-center justify-center">A</span>
+                                <span class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">Koneksi API MikroTik CHR</span>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Nama VPN Hub <span class="text-rose-500">*</span></label>
+                                    <input v-model="hubForm.name" type="text" required :class="inputClass" placeholder="CHR-Jakarta-Hub" />
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">IP Publik / Domain CHR <span class="text-rose-500">*</span></label>
+                                    <input v-model="hubForm.public_host" type="text" required :class="[inputClass, 'font-mono']" placeholder="103.x.x.x atau vpn.domain.com" />
+                                    <p v-if="hubForm.errors.public_host" class="text-[11px] text-rose-500 mt-1">{{ hubForm.errors.public_host }}</p>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Port API CHR <span class="text-rose-500">*</span></label>
+                                    <input v-model.number="hubForm.api_port" type="number" min="1" max="65535" required :class="[inputClass, 'font-mono']" />
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Username API CHR <span class="text-rose-500">*</span></label>
+                                    <input v-model="hubForm.api_username" type="text" required :class="inputClass" />
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                        Password API CHR <span v-if="!hub" class="text-rose-500">*</span>
+                                    </label>
+                                    <div class="relative">
+                                        <input
+                                            v-model="hubForm.api_password"
+                                            :type="showHubApiPass ? 'text' : 'password'"
+                                            :required="!hub"
+                                            :placeholder="hub?.has_api_password ? '•••••••• (kosongkan jika tetap)' : 'Password API CHR'"
+                                            :class="[inputClass, 'pr-10']"
+                                        />
+                                        <button
+                                            type="button"
+                                            @click="showHubApiPass = !showHubApiPass"
+                                            class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                        >
+                                            <EyeOff v-if="showHubApiPass" class="w-4 h-4" />
+                                            <Eye v-else class="w-4 h-4" />
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
-                        <div class="sm:col-span-3">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                                Password API CHR <span v-if="!hub" class="text-rose-500">*</span>
+
+                        <!-- Group B: Jaringan & Tunnel VM -->
+                        <div class="rounded-xl bg-slate-50/70 dark:bg-[#0e1427]/80 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3.5">
+                            <div class="flex items-center gap-2">
+                                <span class="w-5 h-5 rounded-md bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 text-[11px] font-extrabold flex items-center justify-center">B</span>
+                                <span class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">Jaringan &amp; Tunnel VM → CHR</span>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                                <div class="sm:col-span-2 lg:col-span-1">
+                                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Protokol Tunnel VM <span class="text-rose-500">*</span></label>
+                                    <AppSelect v-model="hubForm.vm_protocol" :options="vmProtocolOptions" />
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Subnet VPN <span class="text-rose-500">*</span></label>
+                                    <input v-model="hubForm.subnet" type="text" required :class="[inputClass, 'font-mono']" placeholder="10.99.0.0/24" />
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">IP Gateway CHR <span class="text-rose-500">*</span></label>
+                                    <input v-model="hubForm.hub_vpn_ip" type="text" required :class="[inputClass, 'font-mono']" placeholder="10.99.0.1" />
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">IP VPN VM RadiusOps <span class="text-rose-500">*</span></label>
+                                    <input v-model="hubForm.server_vpn_ip" type="text" required :class="[inputClass, 'font-mono']" placeholder="10.99.0.2" />
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Group C: Collapsible Advanced Settings (WireGuard & PPP/L2TP) -->
+                        <div class="rounded-xl border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+                            <button
+                                type="button"
+                                @click="showAdvancedHub = !showAdvancedHub"
+                                class="w-full px-4 py-3 bg-slate-50/70 dark:bg-[#0e1427]/80 flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-800/40 cursor-pointer transition-colors"
+                            >
+                                <span class="flex items-center gap-2">
+                                    <span class="w-5 h-5 rounded-md bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-extrabold flex items-center justify-center">C</span>
+                                    <span class="uppercase tracking-wider">Pengaturan Lanjutan (WireGuard, PPP Profile &amp; L2TP IPsec)</span>
+                                </span>
+                                <ChevronDown :class="['w-4 h-4 text-slate-400 transition-transform', showAdvancedHub && 'rotate-180']" />
+                            </button>
+
+                            <div v-if="showAdvancedHub" class="p-4 border-t border-slate-200/70 dark:border-slate-800 space-y-3.5 bg-white dark:bg-[#141a33]">
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                    <div>
+                                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Interface WireGuard CHR <span class="text-rose-500">*</span></label>
+                                        <input v-model="hubForm.wg_interface" type="text" required :class="[inputClass, 'font-mono']" placeholder="wg-radiusops" />
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Port WireGuard (UDP) <span class="text-rose-500">*</span></label>
+                                        <input v-model.number="hubForm.wg_port" type="number" min="1" max="65535" required :class="[inputClass, 'font-mono']" />
+                                    </div>
+                                </div>
+
+                                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                                    <div>
+                                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">PPP Profile VPN Khusus <span class="text-rose-500">*</span></label>
+                                        <input v-model="hubForm.ppp_profile" type="text" required :class="[inputClass, 'font-mono']" placeholder="vpn-radiusops" />
+                                        <p class="text-[10.5px] text-slate-400 mt-1">Dibuat khusus di CHR tanpa mengubah profile VPN lain</p>
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Username PPP VM Server <span class="text-rose-500">*</span></label>
+                                        <input v-model="hubForm.server_ppp_username" type="text" required :class="[inputClass, 'font-mono']" placeholder="radiusops-server" />
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">L2TP IPsec Secret <span class="font-normal text-slate-400">(Opsional)</span></label>
+                                        <div class="relative">
+                                            <input
+                                                v-model="hubForm.l2tp_ipsec_secret"
+                                                :type="showIpsecPass ? 'text' : 'password'"
+                                                :placeholder="hub?.has_l2tp_ipsec_secret ? '•••••••• (terpasang)' : 'Kosongkan jika tanpa IPsec'"
+                                                :class="[inputClass, 'pr-10']"
+                                            />
+                                            <button
+                                                type="button"
+                                                @click="showIpsecPass = !showIpsecPass"
+                                                class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                            >
+                                                <EyeOff v-if="showIpsecPass" class="w-4 h-4" />
+                                                <Eye v-else class="w-4 h-4" />
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Form Footer -->
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                            <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                                <input v-model="hubForm.sync_chr" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#562FD6]" />
+                                <span>Sekalian setup otomatis WireGuard &amp; L2TP/SSTP Server di MikroTik CHR via API</span>
                             </label>
-                            <div class="relative">
-                                <input
-                                    v-model="hubForm.api_password"
-                                    :type="showHubApiPass ? 'text' : 'password'"
-                                    :required="!hub"
-                                    :placeholder="hub?.has_api_password ? '•••••••• (kosongkan jika tetap)' : 'Password API CHR'"
-                                    :class="[inputClass, 'pr-9']"
-                                />
+
+                            <div class="flex items-center gap-2 shrink-0">
                                 <button
+                                    v-if="hub"
                                     type="button"
-                                    @click="showHubApiPass = !showHubApiPass"
-                                    class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                    @click="showHubForm = false"
+                                    class="h-10 px-4 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                                 >
-                                    <EyeOff v-if="showHubApiPass" class="w-3.5 h-3.5" />
-                                    <Eye v-else class="w-3.5 h-3.5" />
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    :disabled="hubForm.processing"
+                                    class="inline-flex items-center justify-center gap-2 h-10 px-5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#562FD6] to-[#14C3D6] hover:brightness-105 shadow-md shadow-[#562FD6]/20 disabled:opacity-60 cursor-pointer"
+                                >
+                                    <Loader2 v-if="hubForm.processing" class="w-4 h-4 animate-spin" />
+                                    <Save v-else class="w-4 h-4" />
+                                    <span>Simpan &amp; Konfigurasi CHR Hub</span>
                                 </button>
                             </div>
                         </div>
-                        <div class="sm:col-span-3">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Port WireGuard (UDP) *</label>
-                            <input v-model.number="hubForm.wg_port" type="number" min="1" max="65535" required :class="[inputClass, 'font-mono']" />
-                        </div>
+                    </form>
 
-                        <div class="sm:col-span-3">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Subnet VPN *</label>
-                            <input v-model="hubForm.subnet" type="text" required :class="[inputClass, 'font-mono']" placeholder="10.99.0.0/24" />
-                        </div>
-                        <div class="sm:col-span-3">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">IP Gateway CHR *</label>
-                            <input v-model="hubForm.hub_vpn_ip" type="text" required :class="[inputClass, 'font-mono']" placeholder="10.99.0.1" />
-                        </div>
-                        <div class="sm:col-span-3">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">IP VPN VM RadiusOps *</label>
-                            <input v-model="hubForm.server_vpn_ip" type="text" required :class="[inputClass, 'font-mono']" placeholder="10.99.0.2" />
-                        </div>
-                        <div class="sm:col-span-3">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">PPP Profile VPN Khusus *</label>
-                            <input v-model="hubForm.ppp_profile" type="text" required :class="[inputClass, 'font-mono']" placeholder="vpn-radiusops" />
-                            <p class="text-[10.5px] text-slate-400 mt-0.5">Dibuat khusus di CHR tanpa mengubah profile VPN lain</p>
-                        </div>
-                        <div class="sm:col-span-4">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">L2TP IPsec Secret <span class="font-normal text-slate-400">(Opsional)</span></label>
-                            <div class="relative">
-                                <input
-                                    v-model="hubForm.l2tp_ipsec_secret"
-                                    :type="showIpsecPass ? 'text' : 'password'"
-                                    :placeholder="hub?.has_l2tp_ipsec_secret ? '•••••••• (terpasang)' : 'Kosongkan jika tanpa IPsec'"
-                                    :class="[inputClass, 'pr-9']"
-                                />
-                                <button
-                                    type="button"
-                                    @click="showIpsecPass = !showIpsecPass"
-                                    class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                                >
-                                    <EyeOff v-if="showIpsecPass" class="w-3.5 h-3.5" />
-                                    <Eye v-else class="w-3.5 h-3.5" />
-                                </button>
-                            </div>
-                        </div>
-                        <div class="sm:col-span-4">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Interface WireGuard CHR *</label>
-                            <input v-model="hubForm.wg_interface" type="text" required :class="[inputClass, 'font-mono']" placeholder="wg-radiusops" />
-                        </div>
-                        <div class="sm:col-span-4">
-                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Username PPP VM Server *</label>
-                            <input v-model="hubForm.server_ppp_username" type="text" required :class="[inputClass, 'font-mono']" placeholder="radiusops-server" />
-                        </div>
-                    </div>
-
-                    <!-- Public keys summary when configured -->
+                    <!-- Sudoers setup helper for existing VMs -->
                     <div
-                        v-if="hub?.chr_wg_public_key || hub?.server_wg_public_key"
-                        class="rounded-xl bg-slate-50 dark:bg-[#0e1427] border border-slate-200/80 dark:border-slate-800 p-3.5 grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]"
+                        v-if="isLinux && !canManageVmVpn"
+                        class="rounded-xl bg-amber-500/[0.06] border border-amber-500/25 p-3.5 space-y-2"
                     >
-                        <div>
-                            <div class="text-slate-400 font-semibold flex items-center gap-1">
-                                <KeyRound class="w-3 h-3 text-cyan-500" /> CHR WireGuard Public Key
-                            </div>
-                            <code class="font-mono text-slate-700 dark:text-slate-200 break-all">{{ hub.chr_wg_public_key || 'Klik Sync ke CHR untuk membaca' }}</code>
+                        <div class="text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                            <Terminal class="w-4 h-4" />
+                            Aktifkan Auto-Connect VPN VM (jalankan sekali di SSH VM Ubuntu/Debian):
                         </div>
-                        <div>
-                            <div class="text-slate-400 font-semibold flex items-center gap-1">
-                                <KeyRound class="w-3 h-3 text-indigo-500" /> VM RadiusOps WireGuard Public Key
-                            </div>
-                            <code class="font-mono text-slate-700 dark:text-slate-200 break-all">{{ hub.server_wg_public_key }}</code>
+                        <div class="flex items-center gap-2">
+                            <code class="flex-1 px-3 py-2 rounded-lg bg-[#0b1021] text-cyan-300 font-mono text-[11px] overflow-x-auto">{{ vpnSudoersCommand }}</code>
+                            <button
+                                type="button"
+                                @click="copyText(vpnSudoersCommand, 'vpn-sudoers')"
+                                class="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer shrink-0"
+                            >
+                                <Check v-if="copiedKey === 'vpn-sudoers'" class="w-4 h-4 text-emerald-500" />
+                                <Copy v-else class="w-4 h-4" />
+                            </button>
                         </div>
-                    </div>
-
-                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-                        <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                            <input v-model="hubForm.sync_chr" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#562FD6]" />
-                            <span>Sekalian setup otomatis WireGuard &amp; L2TP/SSTP Server di MikroTik CHR via API</span>
-                        </label>
-
-                        <button
-                            type="submit"
-                            :disabled="hubForm.processing"
-                            class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#562FD6] to-[#14C3D6] hover:brightness-105 shadow-md shadow-[#562FD6]/20 disabled:opacity-60 cursor-pointer"
-                        >
-                            <Loader2 v-if="hubForm.processing" class="w-4 h-4 animate-spin" />
-                            <Save v-else class="w-4 h-4" />
-                            <span>Simpan &amp; Konfigurasi CHR Hub</span>
-                        </button>
-                    </div>
-                </form>
-
-                <!-- Sudoers setup helper for existing VMs -->
-                <div
-                    v-if="isLinux && !canManageVmVpn"
-                    class="rounded-xl bg-amber-500/[0.06] border border-amber-500/25 p-3.5 space-y-2"
-                >
-                    <div class="text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
-                        <Terminal class="w-4 h-4" />
-                        Aktifkan Auto-Connect VPN VM (jalankan sekali di SSH VM Ubuntu/Debian):
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <code class="flex-1 px-3 py-2 rounded-lg bg-[#0b1021] text-cyan-300 font-mono text-[11px] overflow-x-auto">{{ vpnSudoersCommand }}</code>
-                        <button
-                            type="button"
-                            @click="copyText(vpnSudoersCommand, 'vpn-sudoers')"
-                            class="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer shrink-0"
-                        >
-                            <Check v-if="copiedKey === 'vpn-sudoers'" class="w-4 h-4 text-emerald-500" />
-                            <Copy v-else class="w-4 h-4" />
-                        </button>
                     </div>
                 </div>
             </div>

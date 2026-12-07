@@ -17,6 +17,7 @@ import {
     Lock,
     Monitor,
     Network,
+    Pencil,
     Plus,
     Power,
     RefreshCw,
@@ -73,10 +74,13 @@ const showHubPanel = ref(!props.hub);
 const editingHub = ref(!props.hub);
 const showAdvancedHub = ref(false);
 
-// Modals
+// Modals & Edit states
 const showPeerModal = ref(false);
+const editingPeer = ref(null);
 const showRemoteModal = ref(false);
+const editingRemotePeer = ref(null);
 const showPortModal = ref(false);
+const editingPortForward = ref(null);
 const showScriptModal = ref(false);
 const scriptData = ref(null);
 const loadingScript = ref(false);
@@ -441,6 +445,7 @@ const refreshVmStatus = async () => {
 };
 
 const openPeerModal = () => {
+    editingPeer.value = null;
     peerForm.reset();
     peerForm.clearErrors();
     peerForm.protocol = props.hub?.vm_protocol === 'wireguard' ? 'wireguard' : 'l2tp';
@@ -455,7 +460,38 @@ const openPeerModal = () => {
     showPeerModal.value = true;
 };
 
+const openEditPeerModal = (peer) => {
+    editingPeer.value = peer;
+    peerForm.reset();
+    peerForm.clearErrors();
+    peerForm.name = peer.name || '';
+    peerForm.protocol = peer.protocol || 'wireguard';
+    peerForm.radius_secret = peer.radius_secret || '';
+    peerForm.service_type = peer.service_type || 'both';
+    peerForm.coa_port = peer.coa_port || 3799;
+    peerForm.api_port = peer.api_port || 8728;
+    peerForm.api_username = peer.api_username || 'admin';
+    peerForm.api_password = '';
+    peerForm.nat_api_enabled = Boolean(peer.nat_api_enabled);
+    peerForm.notes = peer.notes || '';
+    peerForm.sync_chr = true;
+    peerForm.register_nas = Boolean(peer.in_nas);
+    showPeerApiPass.value = false;
+    showPeerModal.value = true;
+};
+
 const submitPeer = () => {
+    if (editingPeer.value) {
+        peerForm.put(`/radius/vpn/peers/${editingPeer.value.id}`, {
+            preserveScroll: true,
+            onSuccess: () => {
+                showPeerModal.value = false;
+                editingPeer.value = null;
+            },
+        });
+        return;
+    }
+
     peerForm.post('/radius/vpn/peers', {
         preserveScroll: true,
         onSuccess: () => {
@@ -466,6 +502,7 @@ const submitPeer = () => {
 };
 
 const openRemoteModal = () => {
+    editingRemotePeer.value = null;
     remoteForm.reset();
     remoteForm.clearErrors();
     remoteForm.protocol = props.hub?.vm_protocol === 'wireguard' ? 'wireguard' : 'l2tp';
@@ -474,7 +511,31 @@ const openRemoteModal = () => {
     showRemoteModal.value = true;
 };
 
+const openEditRemoteModal = (peer) => {
+    editingRemotePeer.value = peer;
+    remoteForm.reset();
+    remoteForm.clearErrors();
+    remoteForm.name = peer.name || '';
+    remoteForm.protocol = peer.protocol || 'l2tp';
+    remoteForm.ppp_username = peer.ppp_username || '';
+    remoteForm.ppp_password = '';
+    remoteForm.notes = peer.notes || '';
+    remoteForm.sync_chr = true;
+    showRemoteModal.value = true;
+};
+
 const submitRemotePeer = () => {
+    if (editingRemotePeer.value) {
+        remoteForm.put(`/radius/vpn/peers/${editingRemotePeer.value.id}`, {
+            preserveScroll: true,
+            onSuccess: () => {
+                showRemoteModal.value = false;
+                editingRemotePeer.value = null;
+            },
+        });
+        return;
+    }
+
     remoteForm.post('/radius/vpn/remote-peers', {
         preserveScroll: true,
         onSuccess: () => {
@@ -493,6 +554,7 @@ const selectPfPreset = (presetVal) => {
 };
 
 const openPortModal = (preselectPeer = null) => {
+    editingPortForward.value = null;
     portForm.reset();
     portForm.clearErrors();
     selectPfPreset('winbox');
@@ -505,6 +567,21 @@ const openPortModal = (preselectPeer = null) => {
     showPortModal.value = true;
 };
 
+const openEditPortModal = (pf) => {
+    editingPortForward.value = pf;
+    portForm.reset();
+    portForm.clearErrors();
+    portForm.vpn_peer_id = pf.vpn_peer_id;
+    portForm.service_preset = pf.service_preset || 'custom';
+    portForm.label = pf.label || '';
+    portForm.protocol = pf.protocol || 'tcp';
+    portForm.target_ip = pf.target_ip || pf.peer_vpn_ip || '';
+    portForm.target_port = pf.target_port || 8291;
+    portForm.notes = pf.notes || '';
+    portForm.sync_chr = true;
+    showPortModal.value = true;
+};
+
 const onPortPeerChange = (peerId) => {
     const found = allPeerOptions.value.find((p) => String(p.value) === String(peerId));
     if (found) {
@@ -513,6 +590,17 @@ const onPortPeerChange = (peerId) => {
 };
 
 const submitPortForward = () => {
+    if (editingPortForward.value) {
+        portForm.put(`/radius/vpn/port-forwards/${editingPortForward.value.id}`, {
+            preserveScroll: true,
+            onSuccess: () => {
+                showPortModal.value = false;
+                editingPortForward.value = null;
+            },
+        });
+        return;
+    }
+
     portForm.post('/radius/vpn/port-forwards', {
         preserveScroll: true,
         onSuccess: () => {
@@ -1347,6 +1435,14 @@ watch(
                                             </button>
                                             <button
                                                 type="button"
+                                                @click="openEditPeerModal(peer)"
+                                                class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 inline-flex items-center justify-center transition-colors cursor-pointer"
+                                                title="Edit Router Cabang"
+                                            >
+                                                <Pencil class="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                                type="button"
                                                 @click="syncPeer(peer)"
                                                 class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 inline-flex items-center justify-center transition-colors cursor-pointer"
                                                 title="Sync ke CHR & Push Profil"
@@ -1506,6 +1602,14 @@ watch(
                                             </button>
                                             <button
                                                 type="button"
+                                                @click="openEditRemoteModal(peer)"
+                                                class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 inline-flex items-center justify-center transition-colors cursor-pointer"
+                                                title="Edit Akun VPN Remote"
+                                            >
+                                                <Pencil class="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                                type="button"
                                                 @click="togglePeer(peer)"
                                                 class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center transition-colors cursor-pointer"
                                                 :class="peer.is_active ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'"
@@ -1643,6 +1747,14 @@ watch(
                                         <div class="inline-flex items-center justify-end gap-1.5">
                                             <button
                                                 type="button"
+                                                @click="openEditPortModal(pf)"
+                                                class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 inline-flex items-center justify-center transition-colors cursor-pointer"
+                                                title="Edit Rule DST-NAT"
+                                            >
+                                                <Pencil class="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                                type="button"
                                                 @click="togglePortForward(pf)"
                                                 class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center transition-colors cursor-pointer"
                                                 :class="pf.is_active ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'"
@@ -1676,14 +1788,14 @@ watch(
             </div>
         </div>
 
-        <!-- MODAL 1: TAMBAH ROUTER CABANG RADIUS (System-Managed IP & Random CHR Port) -->
+        <!-- MODAL 1: TAMBAH / EDIT ROUTER CABANG RADIUS -->
         <AppModal
             :show="showPeerModal"
             max-width="2xl"
-            title="Tambah Router MikroTik Cabang"
-            subtitle="IP VPN & port DST-NAT CHR dialokasikan otomatis oleh sistem untuk mencegah bentrok"
+            :title="editingPeer ? 'Edit Router MikroTik Cabang' : 'Tambah Router MikroTik Cabang'"
+            :subtitle="editingPeer ? 'Perbarui pengaturan router; IP VPN & protokol tetap dikunci oleh sistem' : 'IP VPN & port DST-NAT CHR dialokasikan otomatis oleh sistem untuk mencegah bentrok'"
             icon-bg="bg-[#562FD6]/10 text-[#562FD6] dark:text-[#A78BFA]"
-            @close="showPeerModal = false"
+            @close="showPeerModal = false; editingPeer = null"
         >
             <template #icon>
                 <Wifi class="w-5 h-5" />
@@ -1697,8 +1809,12 @@ watch(
                             <Lock class="w-4 h-4" />
                         </div>
                         <div class="min-w-0">
-                            <p class="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">IP VPN Statis (Otomatis)</p>
-                            <p class="text-xs font-extrabold font-mono text-[#1B1642] dark:text-white">{{ nextVpnIp }}</p>
+                            <p class="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                {{ editingPeer ? 'IP VPN & Protokol (Terkunci)' : 'IP VPN Statis (Otomatis)' }}
+                            </p>
+                            <p class="text-xs font-extrabold font-mono text-[#1B1642] dark:text-white">
+                                {{ editingPeer ? `${editingPeer.vpn_ip} · ${editingPeer.protocol.toUpperCase()}` : nextVpnIp }}
+                            </p>
                         </div>
                     </div>
                     <div class="flex items-center gap-2.5">
@@ -1707,7 +1823,14 @@ watch(
                         </div>
                         <div class="min-w-0">
                             <p class="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Port Publik DST-NAT CHR</p>
-                            <p class="text-xs font-extrabold text-[#1B1642] dark:text-white">Acak Sistem (20000–59999)</p>
+                            <p class="text-xs font-extrabold text-[#1B1642] dark:text-white font-mono">
+                                <template v-if="editingPeer && editingPeer.nat_api_port">
+                                    {{ hub?.public_host }}:{{ editingPeer.nat_api_port }}
+                                </template>
+                                <template v-else>
+                                    Acak Sistem (20000–59999)
+                                </template>
+                            </p>
                         </div>
                     </div>
                 </div>
@@ -1717,7 +1840,7 @@ watch(
                     <div class="flex items-center justify-between">
                         <div class="flex items-center gap-2">
                             <span class="w-5 h-5 rounded-md bg-[#562FD6]/15 text-[#562FD6] dark:text-[#A78BFA] text-[11px] font-extrabold flex items-center justify-center">1</span>
-                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#1B1642] dark:text-white">Identitas &amp; Protokol VPN</span>
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#1B1642] dark:text-white">Identitas &amp; Layanan RADIUS</span>
                         </div>
                         <span class="text-[11px] text-slate-400">FreeRADIUS Client</span>
                     </div>
@@ -1737,11 +1860,25 @@ watch(
                             <p v-if="peerForm.errors.name" class="text-[11px] text-rose-500 mt-1">{{ peerForm.errors.name }}</p>
                         </div>
 
-                        <div>
+                        <div v-if="!editingPeer">
                             <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                 Protokol VPN <span class="text-rose-500">*</span>
                             </label>
                             <AppSelect v-model="peerForm.protocol" :options="peerProtocolOptions" />
+                        </div>
+
+                        <div v-else>
+                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                CoA Port <span class="text-rose-500">*</span>
+                            </label>
+                            <input
+                                v-model.number="peerForm.coa_port"
+                                type="number"
+                                min="1"
+                                max="65535"
+                                required
+                                :class="[inputClass, 'font-mono']"
+                            />
                         </div>
 
                         <div>
@@ -1753,12 +1890,12 @@ watch(
 
                         <div>
                             <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                                RADIUS Secret <span class="text-slate-400 font-normal">(opsional)</span>
+                                RADIUS Secret <span class="text-slate-400 font-normal">({{ editingPeer ? 'kosongkan jika tetap' : 'opsional' }})</span>
                             </label>
                             <input
                                 v-model="peerForm.radius_secret"
                                 type="text"
-                                placeholder="Otomatis acak jika kosong"
+                                :placeholder="editingPeer ? 'Kosongkan jika tetap' : 'Otomatis acak jika kosong'"
                                 :class="[inputClass, 'font-mono']"
                             />
                         </div>
@@ -1786,7 +1923,7 @@ watch(
                                 <input
                                     v-model="peerForm.api_password"
                                     :type="showPeerApiPass ? 'text' : 'password'"
-                                    placeholder="Opsional"
+                                    :placeholder="editingPeer?.has_api_password ? 'Kosongkan jika tetap' : 'Opsional'"
                                     :class="[inputClass, 'pr-9']"
                                 />
                                 <button
@@ -1819,7 +1956,7 @@ watch(
                             type="checkbox"
                             class="w-4 h-4 rounded border-slate-300 text-[#562FD6] focus:ring-[#562FD6]/30"
                         />
-                        <span>Buat rule <strong>DST-NAT API</strong> dengan port publik acak di MikroTik CHR</span>
+                        <span>Aktifkan rule <strong>DST-NAT API</strong> (port publik acak) di MikroTik CHR</span>
                     </label>
                     <label class="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
                         <input
@@ -1827,9 +1964,9 @@ watch(
                             type="checkbox"
                             class="w-4 h-4 rounded border-slate-300 text-[#562FD6] focus:ring-[#562FD6]/30"
                         />
-                        <span>Push akun VPN &amp; DST-NAT langsung ke MikroTik CHR via API</span>
+                        <span>Push perubahan akun VPN &amp; DST-NAT langsung ke MikroTik CHR via API</span>
                     </label>
-                    <label class="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                    <label v-if="!editingPeer" class="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
                         <input
                             v-model="peerForm.register_nas"
                             type="checkbox"
@@ -1844,7 +1981,7 @@ watch(
                 <div class="flex items-center justify-end gap-2.5">
                     <button
                         type="button"
-                        @click="showPeerModal = false"
+                        @click="showPeerModal = false; editingPeer = null"
                         class="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                     >
                         Batal
@@ -1856,21 +1993,22 @@ watch(
                         class="h-10 px-5 rounded-xl bg-gradient-to-r from-[#562FD6] to-[#411FA8] hover:from-[#4A25B5] hover:to-[#35178E] text-white text-xs font-bold inline-flex items-center gap-2 shadow-md shadow-[#562FD6]/25 disabled:opacity-60 cursor-pointer"
                     >
                         <Loader2 v-if="peerForm.processing" class="w-4 h-4 animate-spin" />
+                        <Save v-else-if="editingPeer" class="w-4 h-4" />
                         <Plus v-else class="w-4 h-4" />
-                        <span>Simpan &amp; Buat Peer</span>
+                        <span>{{ editingPeer ? 'Simpan Perubahan' : 'Simpan & Buat Peer' }}</span>
                     </button>
                 </div>
             </template>
         </AppModal>
 
-        <!-- MODAL 2: BUAT AKUN VPN REMOTE MANDIRI -->
+        <!-- MODAL 2: BUAT / EDIT AKUN VPN REMOTE MANDIRI -->
         <AppModal
             :show="showRemoteModal"
             max-width="2xl"
-            title="Buat Akun VPN Remote Mandiri"
-            subtitle="Akun VPN khusus remote Winbox / WebFig / SSH / OLT tanpa terdaftar ke FreeRADIUS"
+            :title="editingRemotePeer ? 'Edit Akun VPN Remote Mandiri' : 'Buat Akun VPN Remote Mandiri'"
+            :subtitle="editingRemotePeer ? 'Perbarui nama, kredensial PPP, atau catatan; IP VPN tetap dikunci sistem' : 'Akun VPN khusus remote Winbox / WebFig / SSH / OLT tanpa terdaftar ke FreeRADIUS'"
             icon-bg="bg-cyan-500/10 text-cyan-600 dark:text-cyan-400"
-            @close="showRemoteModal = false"
+            @close="showRemoteModal = false; editingRemotePeer = null"
         >
             <template #icon>
                 <Monitor class="w-5 h-5" />
@@ -1884,8 +2022,12 @@ watch(
                             <Lock class="w-4 h-4" />
                         </div>
                         <div>
-                            <p class="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">IP VPN Statis (Otomatis)</p>
-                            <p class="text-xs font-extrabold font-mono text-[#1B1642] dark:text-white">{{ nextVpnIp }}</p>
+                            <p class="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                {{ editingRemotePeer ? 'IP VPN & Protokol (Terkunci)' : 'IP VPN Statis (Otomatis)' }}
+                            </p>
+                            <p class="text-xs font-extrabold font-mono text-[#1B1642] dark:text-white">
+                                {{ editingRemotePeer ? `${editingRemotePeer.vpn_ip} · ${editingRemotePeer.protocol.toUpperCase()}` : nextVpnIp }}
+                            </p>
                         </div>
                     </div>
                     <div class="flex items-center gap-2.5">
@@ -1894,7 +2036,9 @@ watch(
                         </div>
                         <div>
                             <p class="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Port Publik DST-NAT CHR</p>
-                            <p class="text-xs font-extrabold text-[#1B1642] dark:text-white">Acak Sistem (20000–59999)</p>
+                            <p class="text-xs font-extrabold text-[#1B1642] dark:text-white">
+                                {{ editingRemotePeer ? 'Kelola port dari tab Remote Ports' : 'Acak Sistem (20000–59999)' }}
+                            </p>
                         </div>
                     </div>
                 </div>
@@ -1903,10 +2047,10 @@ watch(
                 <div :class="sectionCardClass">
                     <div class="flex items-center gap-2">
                         <span class="w-5 h-5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[11px] font-extrabold flex items-center justify-center">1</span>
-                        <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#1B1642] dark:text-white">Identitas &amp; Protokol</span>
+                        <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#1B1642] dark:text-white">Identitas &amp; Kredensial</span>
                     </div>
 
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div :class="editingRemotePeer ? 'grid grid-cols-1 gap-3.5' : 'grid grid-cols-1 sm:grid-cols-2 gap-3.5'">
                         <div>
                             <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                 Nama Perangkat / Lokasi <span class="text-rose-500">*</span>
@@ -1921,7 +2065,7 @@ watch(
                             <p v-if="remoteForm.errors.name" class="text-[11px] text-rose-500 mt-1">{{ remoteForm.errors.name }}</p>
                         </div>
 
-                        <div>
+                        <div v-if="!editingRemotePeer">
                             <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                 Protokol VPN <span class="text-rose-500">*</span>
                             </label>
@@ -1932,16 +2076,21 @@ watch(
                     <div v-if="remoteForm.protocol !== 'wireguard'" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                         <div>
                             <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                                Username PPP <span class="text-slate-400 font-normal">(opsional)</span>
+                                Username PPP <span class="text-slate-400 font-normal">({{ editingRemotePeer ? 'opsional' : 'auto jika kosong' }})</span>
                             </label>
                             <input v-model="remoteForm.ppp_username" type="text" placeholder="Otomatis dibuat jika kosong" :class="[inputClass, 'font-mono']" />
                             <p v-if="remoteForm.errors.ppp_username" class="text-[11px] text-rose-500 mt-1">{{ remoteForm.errors.ppp_username }}</p>
                         </div>
                         <div>
                             <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                                Password PPP <span class="text-slate-400 font-normal">(opsional)</span>
+                                Password PPP <span class="text-slate-400 font-normal">({{ editingRemotePeer ? 'kosongkan jika tetap' : 'auto jika kosong' }})</span>
                             </label>
-                            <input v-model="remoteForm.ppp_password" type="text" placeholder="Otomatis acak jika kosong" :class="[inputClass, 'font-mono']" />
+                            <input
+                                v-model="remoteForm.ppp_password"
+                                type="text"
+                                :placeholder="editingRemotePeer?.has_ppp_password ? 'Kosongkan jika tetap' : 'Otomatis acak jika kosong'"
+                                :class="[inputClass, 'font-mono']"
+                            />
                         </div>
                     </div>
 
@@ -1951,8 +2100,8 @@ watch(
                     </div>
                 </div>
 
-                <!-- Section 2: Preset DST-NAT -->
-                <div :class="sectionCardClass">
+                <!-- Section 2: Preset DST-NAT (Create Mode Only) -->
+                <div v-if="!editingRemotePeer" :class="sectionCardClass">
                     <div class="flex items-center justify-between">
                         <div class="flex items-center gap-2">
                             <span class="w-5 h-5 rounded-md bg-[#562FD6]/15 text-[#562FD6] dark:text-[#A78BFA] text-[11px] font-extrabold flex items-center justify-center">2</span>
@@ -2025,7 +2174,7 @@ watch(
 
                 <label class="flex items-center gap-2.5 px-1 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
                     <input v-model="remoteForm.sync_chr" type="checkbox" class="w-4 h-4 rounded border-slate-300 text-[#562FD6]" />
-                    <span>Push akun VPN &amp; seluruh rule DST-NAT langsung ke MikroTik CHR via API</span>
+                    <span>{{ editingRemotePeer ? 'Push perubahan akun VPN langsung ke MikroTik CHR via API' : 'Push akun VPN & seluruh rule DST-NAT langsung ke MikroTik CHR via API' }}</span>
                 </label>
             </form>
 
@@ -2033,7 +2182,7 @@ watch(
                 <div class="flex items-center justify-end gap-2.5">
                     <button
                         type="button"
-                        @click="showRemoteModal = false"
+                        @click="showRemoteModal = false; editingRemotePeer = null"
                         class="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                     >
                         Batal
@@ -2045,37 +2194,49 @@ watch(
                         class="h-10 px-5 rounded-xl bg-gradient-to-r from-[#562FD6] to-[#411FA8] hover:from-[#4A25B5] hover:to-[#35178E] text-white text-xs font-bold inline-flex items-center gap-2 shadow-md shadow-[#562FD6]/25 disabled:opacity-60 cursor-pointer"
                     >
                         <Loader2 v-if="remoteForm.processing" class="w-4 h-4 animate-spin" />
+                        <Save v-else-if="editingRemotePeer" class="w-4 h-4" />
                         <Plus v-else class="w-4 h-4" />
-                        <span>Buat Akun VPN Remote</span>
+                        <span>{{ editingRemotePeer ? 'Simpan Perubahan' : 'Buat Akun VPN Remote' }}</span>
                     </button>
                 </div>
             </template>
         </AppModal>
 
-        <!-- MODAL 3: TAMBAH PORT FORWARDING / DST-NAT (CHR) -->
+        <!-- MODAL 3: TAMBAH / EDIT PORT FORWARDING / DST-NAT (CHR) -->
         <AppModal
             :show="showPortModal"
             max-width="xl"
-            title="Tambah Port Forwarding (DST-NAT)"
-            subtitle="Port publik CHR di-generate acak secara otomatis oleh sistem"
+            :title="editingPortForward ? 'Edit Port Forwarding (DST-NAT)' : 'Tambah Port Forwarding (DST-NAT)'"
+            :subtitle="editingPortForward ? 'Perbarui layanan, protokol, atau target; Port Publik CHR tetap dikunci sistem' : 'Port publik CHR di-generate acak secara otomatis oleh sistem'"
             icon-bg="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-            @close="showPortModal = false"
+            @close="showPortModal = false; editingPortForward = null"
         >
             <template #icon>
                 <Share2 class="w-5 h-5" />
             </template>
 
             <form id="vpn-port-form" class="space-y-4" @submit.prevent="submitPortForward">
-                <!-- Random Port System Banner -->
+                <!-- Random / Locked Port Banner -->
                 <div class="rounded-2xl border border-emerald-500/20 bg-emerald-500/5 dark:bg-emerald-500/10 px-4 py-3 flex items-center gap-3">
                     <div class="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                        <Shuffle class="w-4 h-4" />
+                        <Lock v-if="editingPortForward" class="w-4 h-4" />
+                        <Shuffle v-else class="w-4 h-4" />
                     </div>
-                    <div class="text-xs">
-                        <p class="font-bold text-[#1B1642] dark:text-white">Port Publik CHR Otomatis &amp; Acak (20000–59999)</p>
-                        <p class="text-[11px] text-slate-500 dark:text-slate-400">
-                            Sistem memilih port unik bebas bentrok di <span class="font-mono">{{ hub?.public_host }}</span> untuk keamanan maksimal.
-                        </p>
+                    <div class="text-xs min-w-0">
+                        <template v-if="editingPortForward">
+                            <p class="font-bold text-[#1B1642] dark:text-white font-mono truncate">
+                                {{ hub?.public_host }}:{{ editingPortForward.public_port }} ({{ editingPortForward.peer_name }})
+                            </p>
+                            <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                                Port publik CHR &amp; perangkat tujuan dikunci oleh sistem agar tetap unik.
+                            </p>
+                        </template>
+                        <template v-else>
+                            <p class="font-bold text-[#1B1642] dark:text-white">Port Publik CHR Otomatis &amp; Acak (20000–59999)</p>
+                            <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                                Sistem memilih port unik bebas bentrok di <span class="font-mono">{{ hub?.public_host }}</span> untuk keamanan maksimal.
+                            </p>
+                        </template>
                     </div>
                 </div>
 
@@ -2102,7 +2263,7 @@ watch(
                 </div>
 
                 <div :class="sectionCardClass">
-                    <div>
+                    <div v-if="!editingPortForward">
                         <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Perangkat / Peer VPN <span class="text-rose-500">*</span>
                         </label>
@@ -2150,7 +2311,7 @@ watch(
 
                 <label class="flex items-center gap-2.5 px-1 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
                     <input v-model="portForm.sync_chr" type="checkbox" class="w-4 h-4 rounded border-slate-300 text-[#562FD6]" />
-                    <span>Push rule DST-NAT ini langsung ke MikroTik CHR via API</span>
+                    <span>{{ editingPortForward ? 'Update rule DST-NAT ini langsung di MikroTik CHR via API' : 'Push rule DST-NAT ini langsung ke MikroTik CHR via API' }}</span>
                 </label>
             </form>
 
@@ -2158,7 +2319,7 @@ watch(
                 <div class="flex items-center justify-end gap-2.5">
                     <button
                         type="button"
-                        @click="showPortModal = false"
+                        @click="showPortModal = false; editingPortForward = null"
                         class="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                     >
                         Batal
@@ -2170,8 +2331,9 @@ watch(
                         class="h-10 px-5 rounded-xl bg-gradient-to-r from-[#562FD6] to-[#411FA8] hover:from-[#4A25B5] hover:to-[#35178E] text-white text-xs font-bold inline-flex items-center gap-2 shadow-md shadow-[#562FD6]/25 disabled:opacity-60 cursor-pointer"
                     >
                         <Loader2 v-if="portForm.processing" class="w-4 h-4 animate-spin" />
+                        <Save v-else-if="editingPortForward" class="w-4 h-4" />
                         <Plus v-else class="w-4 h-4" />
-                        <span>Buat DST-NAT Acak</span>
+                        <span>{{ editingPortForward ? 'Simpan Perubahan' : 'Buat DST-NAT Acak' }}</span>
                     </button>
                 </div>
             </template>

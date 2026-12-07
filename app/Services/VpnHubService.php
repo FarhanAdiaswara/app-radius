@@ -383,7 +383,7 @@ class VpnHubService
     /**
      * Push a single branch router peer (WireGuard or L2TP/SSTP) to the CHR Hub via RouterOS API.
      */
-    public function syncPeerToChr(VpnHub $hub, VpnPeer $peer): void
+    public function syncPeerToChr(VpnHub $hub, VpnPeer $peer, ?string $previousPppUsername = null): void
     {
         $client = $this->chrMikrotikService($hub)->client();
         $comment = 'RadiusOps-Peer-'.Str::slug($peer->name, '-').'-#'.$peer->id;
@@ -400,6 +400,22 @@ class VpnHubService
                 comment: $comment,
             );
         } else {
+            if ($previousPppUsername !== null && $previousPppUsername !== '' && $previousPppUsername !== $peer->ppp_username) {
+                try {
+                    $oldSecrets = $client->query(
+                        (new Query('/ppp/secret/print'))->where('name', $previousPppUsername)
+                    )->read();
+                    if (is_array($oldSecrets)) {
+                        foreach ($oldSecrets as $row) {
+                            if (is_array($row) && ! empty($row['.id'])) {
+                                $client->query((new Query('/ppp/secret/remove'))->equal('.id', $row['.id']))->read();
+                            }
+                        }
+                    }
+                } catch (Throwable) {
+                }
+            }
+
             $this->upsertChrPppSecret(
                 client: $client,
                 username: (string) $peer->ppp_username,

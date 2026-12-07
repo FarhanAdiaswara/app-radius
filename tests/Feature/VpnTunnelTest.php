@@ -160,6 +160,31 @@ class VpnTunnelTest extends TestCase
         $this->assertStringContainsString('/ppp profile add name="rad-pppoe-2-Home-20M" only-one=yes local-address=10.10.0.1 remote-address="pool-pppoe"', $l2tpText);
         $this->assertStringNotContainsString('rad-hs-1-Paket-1Hari', $l2tpText);
 
+        // 5. Edit RADIUS branch peer (updates name, service_type, secret, syncs Router, preserves locked VPN IP)
+        $origWgIp = $wgPeer->vpn_ip;
+        $this->actingAs($admin)->put("/radius/vpn/peers/{$wgPeer->id}", [
+            'name' => 'Cabang-WireGuard-Edited',
+            'service_type' => 'both',
+            'coa_port' => 3799,
+            'radius_secret' => 'WGSECRET99',
+            'api_port' => 8728,
+            'api_username' => 'admin',
+            'nat_api_enabled' => true,
+            'notes' => 'Lokasi baru',
+            'sync_chr' => false,
+        ])->assertRedirect('/radius/vpn');
+
+        $wgPeer->refresh();
+        $this->assertSame('Cabang-WireGuard-Edited', $wgPeer->name);
+        $this->assertSame('both', $wgPeer->service_type);
+        $this->assertSame('WGSECRET99', $wgPeer->radius_secret);
+        $this->assertSame($origWgIp, $wgPeer->vpn_ip);
+        $this->assertDatabaseHas('routers', [
+            'host' => $origWgIp,
+            'name' => 'Cabang-WireGuard-Edited',
+            'radius_secret' => 'WGSECRET99',
+        ]);
+
         // 6. Deleting a VPN peer that is STILL registered in Router & NAS must be blocked
         $blockedDelete = $this->actingAs($admin)->delete("/radius/vpn/peers/{$wgPeer->id}");
         $blockedDelete->assertRedirect('/radius/vpn');
@@ -265,7 +290,36 @@ class VpnTunnelTest extends TestCase
         $this->assertNotContains($sshPf->public_port, $ports);
         $this->assertTrue($sshPf->is_active);
 
-        // 5. Toggle port forward and toggle remote peer
+        // 5. Edit remote VPN peer & edit DST-NAT port forward (preserves locked VPN IP & public CHR port)
+        $origSshPubPort = $sshPf->public_port;
+        $this->actingAs($admin)->put("/radius/vpn/peers/{$remotePeer->id}", [
+            'name' => 'MikroTik-Gudang-Utara',
+            'ppp_username' => 'rem-gudang-utara',
+            'notes' => 'Updated note',
+            'sync_chr' => false,
+        ])->assertRedirect('/radius/vpn');
+
+        $remotePeer->refresh();
+        $this->assertSame('MikroTik-Gudang-Utara', $remotePeer->name);
+        $this->assertSame('rem-gudang-utara', $remotePeer->ppp_username);
+        $this->assertSame('10.99.0.10', $remotePeer->vpn_ip);
+
+        $this->actingAs($admin)->put("/radius/vpn/port-forwards/{$sshPf->id}", [
+            'service_preset' => 'custom',
+            'label' => 'SSH-Alt',
+            'protocol' => 'tcp',
+            'target_ip' => '10.99.0.10',
+            'target_port' => 2222,
+            'notes' => 'Port SSH baru',
+            'sync_chr' => false,
+        ])->assertRedirect('/radius/vpn');
+
+        $sshPf->refresh();
+        $this->assertSame('SSH-Alt', $sshPf->label);
+        $this->assertSame(2222, $sshPf->target_port);
+        $this->assertSame($origSshPubPort, $sshPf->public_port);
+
+        // 6. Toggle port forward and toggle remote peer
         $this->actingAs($admin)->post("/radius/vpn/port-forwards/{$sshPf->id}/toggle")->assertRedirect('/radius/vpn');
         $this->assertFalse($sshPf->fresh()->is_active);
 

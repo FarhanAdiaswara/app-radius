@@ -68,11 +68,13 @@ Route::middleware('auth')->group(function () {
         Route::get('/vpn/vm/status', [VpnController::class, 'vmStatus'])->name('vpn.vm.status');
         Route::post('/vpn/peers', [VpnController::class, 'storePeer'])->name('vpn.peers.store');
         Route::post('/vpn/remote-peers', [VpnController::class, 'storeRemotePeer'])->name('vpn.remote-peers.store');
+        Route::put('/vpn/peers/{peer}', [VpnController::class, 'updatePeer'])->name('vpn.peers.update');
         Route::post('/vpn/peers/{peer}/sync', [VpnController::class, 'syncPeer'])->name('vpn.peers.sync');
         Route::post('/vpn/peers/{peer}/toggle', [VpnController::class, 'togglePeer'])->name('vpn.peers.toggle');
         Route::get('/vpn/peers/{peer}/script', [VpnController::class, 'peerScript'])->name('vpn.peers.script');
         Route::delete('/vpn/peers/{peer}', [VpnController::class, 'destroyPeer'])->name('vpn.peers.destroy');
         Route::post('/vpn/port-forwards', [VpnController::class, 'storePortForward'])->name('vpn.pf.store');
+        Route::put('/vpn/port-forwards/{portForward}', [VpnController::class, 'updatePortForward'])->name('vpn.pf.update');
         Route::post('/vpn/port-forwards/{portForward}/toggle', [VpnController::class, 'togglePortForward'])->name('vpn.pf.toggle');
         Route::delete('/vpn/port-forwards/{portForward}', [VpnController::class, 'destroyPortForward'])->name('vpn.pf.destroy');
 

@@ -94,6 +94,8 @@ class VpnController extends Controller
                 'service_type' => $p->service_type,
                 'api_port' => (int) $p->api_port,
                 'api_username' => $p->api_username,
+                'has_api_password' => ! empty($p->api_password),
+                'has_ppp_password' => ! empty($p->ppp_password),
                 'nat_api_enabled' => (bool) $p->nat_api_enabled,
                 'nat_api_port' => $p->nat_api_port ? (int) $p->nat_api_port : null,
                 'coa_port' => (int) $p->coa_port,
@@ -577,6 +579,142 @@ class VpnController extends Controller
             ->with('success', "Akun VPN Remote \"{$peer->name}\" ({$peer->vpn_ip}) berhasil dibuat{$suffix}.");
     }
 
+    public function updatePeer(Request $request, VpnPeer $peer): RedirectResponse
+    {
+        $hub = $peer->hub;
+        if (! $hub) {
+            return redirect()->route('radius.vpn')->with('error', 'VPN Hub tidak ditemukan.');
+        }
+
+        $isRemote = ($peer->purpose ?: 'radius') === 'remote';
+        $notes = [];
+        $warnings = [];
+        $oldPppUsername = $peer->ppp_username;
+
+        if ($isRemote) {
+            $validated = $request->validate([
+                'name' => ['required', 'string', 'max:120'],
+                'ppp_username' => ['nullable', 'string', 'max:120', 'regex:/^[A-Za-z0-9._-]+$/'],
+                'ppp_password' => ['nullable', 'string', 'max:120'],
+                'notes' => ['nullable', 'string', 'max:500'],
+                'sync_chr' => ['boolean'],
+            ]);
+
+            $update = [
+                'name' => trim($validated['name']),
+                'notes' => trim((string) ($validated['notes'] ?? '')) ?: null,
+            ];
+
+            if ($peer->protocol !== 'wireguard') {
+                $newUsername = trim((string) ($validated['ppp_username'] ?? ''));
+                if ($newUsername !== '' && $newUsername !== $peer->ppp_username) {
+                    $exists = $hub->peers()
+                        ->where('id', '!=', $peer->id)
+                        ->where('ppp_username', $newUsername)
+                        ->exists();
+                    if ($exists) {
+                        return redirect()->back()->withErrors([
+                            'ppp_username' => "Username PPP \"{$newUsername}\" sudah digunakan akun lain.",
+                        ]);
+                    }
+                    $update['ppp_username'] = $newUsername;
+                }
+                if (! empty($validated['ppp_password'])) {
+                    $update['ppp_password'] = trim((string) $validated['ppp_password']);
+                }
+            }
+
+            $peer->update($update);
+            $peer = $peer->fresh();
+
+            if ((bool) ($validated['sync_chr'] ?? true) && ! app()->runningUnitTests()) {
+                try {
+                    $this->vpnService->syncPeerToChr($hub, $peer, $oldPppUsername);
+                    $notes[] = 'tersinkron ke CHR';
+                } catch (Throwable $e) {
+                    $warnings[] = 'gagal sync ke CHR ('.$e->getMessage().')';
+                }
+            }
+        } else {
+            $validated = $request->validate([
+                'name' => ['required', 'string', 'max:120'],
+                'radius_secret' => ['nullable', 'string', 'max:60'],
+                'service_type' => ['required', 'in:hotspot,pppoe,both'],
+                'coa_port' => ['required', 'integer', 'min:1', 'max:65535'],
+                'api_port' => ['nullable', 'integer', 'min:1', 'max:65535'],
+                'api_username' => ['nullable', 'string', 'max:120'],
+                'api_password' => ['nullable', 'string', 'max:255'],
+                'nat_api_enabled' => ['boolean'],
+                'notes' => ['nullable', 'string', 'max:500'],
+                'sync_chr' => ['boolean'],
+            ]);
+
+            $natEnabled = (bool) ($validated['nat_api_enabled'] ?? false);
+            $natPort = $peer->nat_api_port;
+            if ($natEnabled && ! $natPort) {
+                $natPort = $this->vpnService->nextAvailableNatApiPort($hub);
+            } elseif (! $natEnabled) {
+                $natPort = null;
+            }
+
+            $update = [
+                'name' => trim($validated['name']),
+                'service_type' => $validated['service_type'],
+                'coa_port' => (int) $validated['coa_port'],
+                'api_port' => (int) ($validated['api_port'] ?? 8728),
+                'api_username' => trim((string) ($validated['api_username'] ?? '')) ?: 'admin',
+                'nat_api_enabled' => $natEnabled,
+                'nat_api_port' => $natPort,
+                'notes' => trim((string) ($validated['notes'] ?? '')) ?: null,
+            ];
+
+            $secret = trim((string) ($validated['radius_secret'] ?? ''));
+            if ($secret !== '') {
+                $update['radius_secret'] = $secret;
+            }
+            if (! empty($validated['api_password'])) {
+                $update['api_password'] = (string) $validated['api_password'];
+            }
+
+            $peer->update($update);
+            $peer = $peer->fresh();
+
+            if ((bool) ($validated['sync_chr'] ?? true) && ! app()->runningUnitTests()) {
+                try {
+                    $this->vpnService->syncPeerToChr($hub, $peer);
+                    $notes[] = 'tersinkron ke CHR';
+                } catch (Throwable $e) {
+                    $warnings[] = 'gagal sync ke CHR ('.$e->getMessage().')';
+                }
+            }
+
+            // Keep Router & FreeRADIUS NAS synchronized if already registered
+            $hasRouter = ($peer->router_id !== null && Router::query()->whereKey($peer->router_id)->exists())
+                || Router::query()->where('host', $peer->vpn_ip)->exists();
+            if ($hasRouter) {
+                try {
+                    $this->vpnService->registerPeerAsRouterAndNas($hub, $peer);
+                    $notes[] = 'Router & NAS diperbarui';
+                } catch (Throwable $e) {
+                    $warnings[] = 'gagal update Router & NAS ('.$e->getMessage().')';
+                }
+            }
+        }
+
+        $suffix = ! empty($notes) ? ' ('.implode(' + ', $notes).')' : '';
+        $kind = $isRemote ? 'Akun VPN Remote' : 'Router cabang';
+
+        if (! empty($warnings)) {
+            return redirect()
+                ->route('radius.vpn')
+                ->with('warning', "{$kind} \"{$peer->name}\" diperbarui{$suffix}, namun: ".implode('; ', $warnings));
+        }
+
+        return redirect()
+            ->route('radius.vpn')
+            ->with('success', "{$kind} \"{$peer->name}\" ({$peer->vpn_ip}) berhasil diperbarui{$suffix}.");
+    }
+
     public function togglePeer(VpnPeer $peer): RedirectResponse
     {
         $hub = $peer->hub;
@@ -651,6 +789,71 @@ class VpnController extends Controller
         return redirect()
             ->route('radius.vpn')
             ->with('success', "Rule DST-NAT {$pf->label} ({$hub->public_host}:{$pf->public_port} → {$pf->target_ip}:{$pf->target_port}) berhasil ditambahkan di CHR.");
+    }
+
+    public function updatePortForward(Request $request, VpnPortForward $portForward): RedirectResponse
+    {
+        $hub = $portForward->hub;
+        if (! $hub) {
+            return redirect()->route('radius.vpn')->with('error', 'VPN Hub CHR belum dikonfigurasi.');
+        }
+
+        $validated = $request->validate([
+            'service_preset' => ['required', 'in:winbox,webfig,api,ssh,custom'],
+            'label' => ['required', 'string', 'max:80'],
+            'protocol' => ['required', 'in:tcp,udp'],
+            'target_ip' => ['nullable', 'ip'],
+            'target_port' => ['required', 'integer', 'min:1', 'max:65535'],
+            'notes' => ['nullable', 'string', 'max:255'],
+            'sync_chr' => ['boolean'],
+        ]);
+
+        $newProto = $validated['protocol'];
+        $publicPort = (int) $portForward->public_port;
+
+        // Keep system-assigned public port; re-randomize only if protocol changed and collides
+        if ($newProto !== $portForward->protocol) {
+            $taken = $hub->portForwards()
+                ->where('id', '!=', $portForward->id)
+                ->where('protocol', $newProto)
+                ->where('public_port', $publicPort)
+                ->exists();
+            if (! $taken && $newProto === 'tcp') {
+                $taken = $hub->peers()->where('nat_api_port', $publicPort)->exists();
+            }
+            if ($taken) {
+                $publicPort = $this->vpnService->nextAvailablePublicPort($hub, $validated['service_preset'], $newProto);
+            }
+        }
+
+        $peer = $portForward->peer;
+        $targetIp = trim((string) ($validated['target_ip'] ?? '')) ?: ($peer?->vpn_ip ?: $portForward->target_ip);
+
+        $portForward->update([
+            'service_preset' => $validated['service_preset'],
+            'label' => trim($validated['label']),
+            'protocol' => $newProto,
+            'public_port' => $publicPort,
+            'target_ip' => $targetIp,
+            'target_port' => (int) $validated['target_port'],
+            'notes' => trim((string) ($validated['notes'] ?? '')) ?: null,
+        ]);
+
+        $pf = $portForward->fresh();
+
+        if ((bool) ($validated['sync_chr'] ?? true) && ! app()->runningUnitTests()) {
+            try {
+                $this->vpnService->syncPortForwardToChr($hub, $pf);
+            } catch (Throwable $e) {
+                return redirect()
+                    ->route('radius.vpn')
+                    ->with('warning', "Rule DST-NAT {$pf->label} (:{$pf->public_port}) diperbarui di panel, namun gagal push ke CHR: ".$e->getMessage());
+            }
+        }
+
+        return redirect()
+            ->route('radius.vpn')
+            ->with('success', "Rule DST-NAT {$pf->label} ({$hub->public_host}:{$pf->public_port} → {$pf->target_ip}:{$pf->target_port}) berhasil diperbarui.");
     }
 
     public function togglePortForward(VpnPortForward $portForward): RedirectResponse

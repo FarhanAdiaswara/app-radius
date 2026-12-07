@@ -122,22 +122,31 @@ chown -R www-data:www-data "${APP_DIR}/storage" "${APP_DIR}/bootstrap/cache" "${
 chmod -R 775 "${APP_DIR}/storage" "${APP_DIR}/bootstrap/cache" 2>/dev/null || true
 chmod +x "${APP_DIR}/update.sh" "${APP_DIR}/install.sh" "${APP_DIR}/vpn-tunnel.sh" 2>/dev/null || true
 
-# Auto-provision narrow sudoers for VPN tunnel helper on existing VMs
-if [[ -f "${APP_DIR}/vpn-tunnel.sh" && ! -f /etc/sudoers.d/app-radius-vpn ]]; then
-    cat > /etc/sudoers.d/app-radius-vpn <<EOF
+# Optional /etc provisioning (only runs when /etc is writable; skipped safely under php-fpm ProtectSystem=full)
+if touch /etc/.radiusops-rw-test 2>/dev/null; then
+    rm -f /etc/.radiusops-rw-test 2>/dev/null || true
+
+    if [[ -f "${APP_DIR}/vpn-tunnel.sh" && ! -f /etc/sudoers.d/app-radius-vpn ]]; then
+        (
+            cat > /etc/sudoers.d/app-radius-vpn <<EOF
 www-data ALL=(root) NOPASSWD: /usr/bin/bash ${APP_DIR}/vpn-tunnel.sh *, /bin/bash ${APP_DIR}/vpn-tunnel.sh *
 EOF
-    chmod 440 /etc/sudoers.d/app-radius-vpn
-    visudo -cf /etc/sudoers.d/app-radius-vpn >/dev/null 2>&1 || rm -f /etc/sudoers.d/app-radius-vpn
-fi
+            chmod 440 /etc/sudoers.d/app-radius-vpn
+            visudo -cf /etc/sudoers.d/app-radius-vpn >/dev/null 2>&1 || rm -f /etc/sudoers.d/app-radius-vpn
+        ) 2>/dev/null || true
+    fi
 
-# Allow php8.3-fpm mount namespace to persist WireGuard/PPP VPN configs under /etc when triggered from panel
-mkdir -p /etc/systemd/system/php8.3-fpm.service.d
-cat > /etc/systemd/system/php8.3-fpm.service.d/radiusops-vpn.conf <<'EOF'
+    if [[ ! -f /etc/systemd/system/php8.3-fpm.service.d/radiusops-vpn.conf ]]; then
+        (
+            mkdir -p /etc/systemd/system/php8.3-fpm.service.d
+            cat > /etc/systemd/system/php8.3-fpm.service.d/radiusops-vpn.conf <<'EOF'
 [Service]
 ReadWritePaths=/etc/wireguard /etc/ppp /etc/systemd/system
 EOF
-systemctl daemon-reload >/dev/null 2>&1 || true
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        ) 2>/dev/null || true
+    fi
+fi
 
 # Mark success BEFORE restarting php8.3-fpm so polling browser receives clean completion
 log "==> Update selesai! (${OLD_COMMIT} -> ${NEW_COMMIT})"

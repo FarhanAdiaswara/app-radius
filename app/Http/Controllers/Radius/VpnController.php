@@ -7,6 +7,7 @@ use App\Models\Radius\Nas;
 use App\Models\Router;
 use App\Models\VpnHub;
 use App\Models\VpnPeer;
+use App\Models\VpnPortForward;
 use App\Services\VpnHubService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -24,12 +25,28 @@ class VpnController extends Controller
 
     public function index(): Response
     {
-        $hub = VpnHub::query()->with(['peers.router:id,name,host'])->orderBy('id')->first();
+        $hub = VpnHub::query()
+            ->with([
+                'peers.router:id,name,host',
+                'peers.portForwards',
+                'portForwards.peer:id,name,vpn_ip,purpose,protocol',
+            ])
+            ->orderBy('id')
+            ->first();
 
         $hubData = null;
         $peersData = [];
+        $remotePeersData = [];
+        $portForwardsData = [];
         $nextVpnIp = '10.99.0.10';
         $nextNatApiPort = 18701;
+        $nextPorts = [
+            'winbox' => 18291,
+            'webfig' => 18080,
+            'api' => 18701,
+            'ssh' => 18022,
+            'custom' => 18500,
+        ];
 
         if ($hub) {
             $hubData = [
@@ -65,8 +82,9 @@ class VpnController extends Controller
                 // Non-fatal if RADIUS DB offline
             }
 
-            $peersData = $hub->peers->map(fn (VpnPeer $p): array => [
+            $mapPeer = static fn (VpnPeer $p): array => [
                 'id' => $p->id,
+                'purpose' => $p->purpose ?: 'radius',
                 'name' => $p->name,
                 'protocol' => $p->protocol,
                 'vpn_ip' => $p->vpn_ip,
@@ -87,6 +105,44 @@ class VpnController extends Controller
                 'in_nas' => $p->router_id !== null
                     || isset($routerHosts[$p->vpn_ip])
                     || isset($nasHosts[$p->vpn_ip]),
+                'port_forwards' => $p->portForwards->map(static fn (VpnPortForward $pf): array => [
+                    'id' => $pf->id,
+                    'label' => $pf->label,
+                    'service_preset' => $pf->service_preset,
+                    'protocol' => $pf->protocol,
+                    'public_port' => (int) $pf->public_port,
+                    'target_ip' => $pf->target_ip,
+                    'target_port' => (int) $pf->target_port,
+                    'is_active' => (bool) $pf->is_active,
+                    'synced_to_chr' => (bool) $pf->synced_to_chr,
+                ])->values()->all(),
+            ];
+
+            foreach ($hub->peers as $peer) {
+                $mapped = $mapPeer($peer);
+                if (($peer->purpose ?: 'radius') === 'remote') {
+                    $remotePeersData[] = $mapped;
+                } else {
+                    $peersData[] = $mapped;
+                }
+            }
+
+            $portForwardsData = $hub->portForwards->map(static fn (VpnPortForward $pf): array => [
+                'id' => $pf->id,
+                'vpn_peer_id' => $pf->vpn_peer_id,
+                'peer_name' => $pf->peer?->name ?? '-',
+                'peer_vpn_ip' => $pf->peer?->vpn_ip ?? $pf->target_ip,
+                'peer_purpose' => $pf->peer?->purpose ?? 'radius',
+                'peer_protocol' => $pf->peer?->protocol ?? 'wireguard',
+                'label' => $pf->label,
+                'service_preset' => $pf->service_preset,
+                'protocol' => $pf->protocol,
+                'public_port' => (int) $pf->public_port,
+                'target_ip' => $pf->target_ip,
+                'target_port' => (int) $pf->target_port,
+                'is_active' => (bool) $pf->is_active,
+                'synced_to_chr' => (bool) $pf->synced_to_chr,
+                'notes' => $pf->notes,
             ])->values()->all();
 
             try {
@@ -95,18 +151,23 @@ class VpnController extends Controller
                 $nextVpnIp = '10.99.0.10';
             }
 
-            try {
-                $nextNatApiPort = $this->vpnService->nextAvailableNatApiPort($hub);
-            } catch (Throwable) {
-                $nextNatApiPort = 18701;
+            foreach (array_keys($nextPorts) as $preset) {
+                try {
+                    $nextPorts[$preset] = $this->vpnService->nextAvailablePublicPort($hub, $preset, 'tcp');
+                } catch (Throwable) {
+                }
             }
+            $nextNatApiPort = $nextPorts['api'];
         }
 
         return Inertia::render('Radius/VpnTunnel', [
             'hub' => $hubData,
             'peers' => $peersData,
+            'remotePeers' => $remotePeersData,
+            'portForwards' => $portForwardsData,
             'nextVpnIp' => $nextVpnIp,
             'nextNatApiPort' => $nextNatApiPort,
+            'nextPorts' => $nextPorts,
             'vmStatus' => $this->vpnService->getVmStatus($hub),
             'canManageVmVpn' => $this->vpnService->canManageVmVpn(),
             'isLinux' => PHP_OS_FAMILY === 'Linux',
@@ -387,6 +448,298 @@ class VpnController extends Controller
             ->with('success', "Router cabang \"{$peer->name}\" ({$peer->vpn_ip}) berhasil ditambahkan{$suffix}. Buka tombol Script untuk copy-paste ke MikroTik cabang.");
     }
 
+    /**
+     * Create a standalone VPN Remote account (outside RADIUS) with optional preset DST-NAT ports (Winbox/WebFig/API/SSH).
+     */
+    public function storeRemotePeer(Request $request): RedirectResponse
+    {
+        $hub = VpnHub::query()->orderBy('id')->first();
+        if (! $hub) {
+            return redirect()
+                ->route('radius.vpn')
+                ->with('error', 'Simpan & sync konfigurasi VPN Hub CHR terlebih dahulu.');
+        }
+
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:120'],
+            'protocol' => ['required', 'in:wireguard,l2tp,sstp'],
+            'vpn_ip' => ['nullable', 'ip'],
+            'ppp_username' => ['nullable', 'string', 'max:120', 'regex:/^[A-Za-z0-9._-]+$/'],
+            'ppp_password' => ['nullable', 'string', 'max:120'],
+            'notes' => ['nullable', 'string', 'max:500'],
+            'sync_chr' => ['boolean'],
+            'preset_winbox' => ['boolean'],
+            'preset_webfig' => ['boolean'],
+            'preset_api' => ['boolean'],
+            'preset_ssh' => ['boolean'],
+            'custom_label' => ['nullable', 'string', 'max:80'],
+            'custom_target_port' => ['nullable', 'integer', 'min:1', 'max:65535'],
+            'custom_public_port' => ['nullable', 'integer', 'min:1024', 'max:65535'],
+        ]);
+
+        $vpnIp = trim((string) ($validated['vpn_ip'] ?? '')) ?: $this->vpnService->nextAvailableVpnIp($hub);
+
+        if ($vpnIp === $hub->hub_vpn_ip || $vpnIp === $hub->server_vpn_ip) {
+            return redirect()->back()->withErrors(['vpn_ip' => 'IP VPN tidak boleh sama dengan IP Hub CHR atau IP Server RADIUS.']);
+        }
+
+        if ($hub->peers()->where('vpn_ip', $vpnIp)->exists()) {
+            return redirect()->back()->withErrors(['vpn_ip' => "IP VPN {$vpnIp} sudah digunakan peer lain."]);
+        }
+
+        $protocol = $validated['protocol'];
+        $peerData = [
+            'vpn_hub_id' => $hub->id,
+            'purpose' => 'remote',
+            'name' => trim($validated['name']),
+            'protocol' => $protocol,
+            'vpn_ip' => $vpnIp,
+            'radius_secret' => 'remote-only',
+            'service_type' => 'both',
+            'coa_port' => 3799,
+            'api_port' => 8728,
+            'nat_api_enabled' => false,
+            'nat_api_port' => null,
+            'notes' => trim((string) ($validated['notes'] ?? '')) ?: null,
+            'is_active' => true,
+            'synced_to_chr' => false,
+        ];
+
+        if ($protocol === 'wireguard') {
+            $kp = $this->vpnService->generateWireGuardKeypair();
+            $peerData['wg_private_key'] = $kp['private'];
+            $peerData['wg_public_key'] = $kp['public'];
+        } else {
+            $slug = Str::slug($peerData['name'], '-');
+            $peerData['ppp_username'] = trim((string) ($validated['ppp_username'] ?? ''))
+                ?: ('rem-'.substr($slug ?: 'client', 0, 22).'-'.Str::lower(Str::random(4)));
+            $peerData['ppp_password'] = trim((string) ($validated['ppp_password'] ?? '')) ?: Str::random(14);
+        }
+
+        $peer = VpnPeer::create($peerData);
+
+        $notes = [];
+        $warnings = [];
+        $syncChr = (bool) ($validated['sync_chr'] ?? true);
+
+        if ($syncChr) {
+            try {
+                $this->vpnService->syncPeerToChr($hub, $peer);
+                $notes[] = 'akun VPN tersinkron ke CHR';
+            } catch (Throwable $e) {
+                $warnings[] = 'gagal sync akun VPN ke CHR ('.$e->getMessage().')';
+            }
+        }
+
+        // Create selected preset DST-NAT port forwards (Winbox, WebFig, API, SSH, Custom)
+        $presets = [];
+        if ((bool) ($validated['preset_winbox'] ?? false)) {
+            $presets[] = ['preset' => 'winbox', 'label' => 'Winbox', 'target_port' => 8291, 'public_port' => null];
+        }
+        if ((bool) ($validated['preset_webfig'] ?? false)) {
+            $presets[] = ['preset' => 'webfig', 'label' => 'WebFig', 'target_port' => 80, 'public_port' => null];
+        }
+        if ((bool) ($validated['preset_api'] ?? false)) {
+            $presets[] = ['preset' => 'api', 'label' => 'RouterOS API', 'target_port' => 8728, 'public_port' => null];
+        }
+        if ((bool) ($validated['preset_ssh'] ?? false)) {
+            $presets[] = ['preset' => 'ssh', 'label' => 'SSH', 'target_port' => 22, 'public_port' => null];
+        }
+        if (! empty($validated['custom_target_port'])) {
+            $presets[] = [
+                'preset' => 'custom',
+                'label' => trim((string) ($validated['custom_label'] ?? '')) ?: ('Port '.$validated['custom_target_port']),
+                'target_port' => (int) $validated['custom_target_port'],
+                'public_port' => ! empty($validated['custom_public_port']) ? (int) $validated['custom_public_port'] : null,
+            ];
+        }
+
+        $createdForwards = 0;
+        foreach ($presets as $pCfg) {
+            $pubPort = $pCfg['public_port'] ?: $this->vpnService->nextAvailablePublicPort($hub, $pCfg['preset'], 'tcp');
+            $pf = VpnPortForward::create([
+                'vpn_hub_id' => $hub->id,
+                'vpn_peer_id' => $peer->id,
+                'label' => $pCfg['label'],
+                'service_preset' => $pCfg['preset'],
+                'protocol' => 'tcp',
+                'public_port' => $pubPort,
+                'target_ip' => $peer->vpn_ip,
+                'target_port' => $pCfg['target_port'],
+                'is_active' => true,
+                'synced_to_chr' => false,
+            ]);
+            $createdForwards++;
+
+            if ($syncChr) {
+                try {
+                    $this->vpnService->syncPortForwardToChr($hub, $pf);
+                } catch (Throwable $e) {
+                    $warnings[] = "DST-NAT {$pf->label} ({$pf->public_port}) gagal sync (".$e->getMessage().')';
+                }
+            }
+        }
+
+        if ($createdForwards > 0) {
+            $notes[] = "{$createdForwards} port DST-NAT dibuat";
+        }
+
+        $suffix = ! empty($notes) ? ' & '.implode(' + ', $notes) : '';
+
+        if (! empty($warnings)) {
+            return redirect()
+                ->route('radius.vpn')
+                ->with('warning', "Akun VPN Remote \"{$peer->name}\" ({$peer->vpn_ip}) dibuat{$suffix}, namun: ".implode('; ', $warnings));
+        }
+
+        return redirect()
+            ->route('radius.vpn')
+            ->with('success', "Akun VPN Remote \"{$peer->name}\" ({$peer->vpn_ip}) berhasil dibuat{$suffix}.");
+    }
+
+    public function togglePeer(VpnPeer $peer): RedirectResponse
+    {
+        $hub = $peer->hub;
+        $nextState = ! (bool) $peer->is_active;
+
+        if ($hub && ! app()->runningUnitTests()) {
+            try {
+                $this->vpnService->togglePeerOnChr($hub, $peer, $nextState);
+            } catch (Throwable $e) {
+                return redirect()
+                    ->route('radius.vpn')
+                    ->with('error', "Gagal mengubah status VPN \"{$peer->name}\" di CHR: ".$e->getMessage());
+            }
+        } else {
+            $peer->update(['is_active' => $nextState]);
+        }
+
+        $label = $nextState ? 'diaktifkan' : 'dinonaktifkan';
+
+        return redirect()
+            ->route('radius.vpn')
+            ->with('success', "VPN \"{$peer->name}\" ({$peer->vpn_ip}) berhasil {$label}.");
+    }
+
+    public function storePortForward(Request $request): RedirectResponse
+    {
+        $hub = VpnHub::query()->orderBy('id')->first();
+        if (! $hub) {
+            return redirect()->route('radius.vpn')->with('error', 'VPN Hub CHR belum dikonfigurasi.');
+        }
+
+        $validated = $request->validate([
+            'vpn_peer_id' => ['required', 'integer', 'exists:vpn_peers,id'],
+            'service_preset' => ['required', 'in:winbox,webfig,api,ssh,custom'],
+            'label' => ['required', 'string', 'max:80'],
+            'protocol' => ['required', 'in:tcp,udp'],
+            'public_port' => ['nullable', 'integer', 'min:1024', 'max:65535'],
+            'target_ip' => ['nullable', 'ip'],
+            'target_port' => ['required', 'integer', 'min:1', 'max:65535'],
+            'notes' => ['nullable', 'string', 'max:255'],
+            'sync_chr' => ['boolean'],
+        ]);
+
+        $peer = VpnPeer::query()->where('vpn_hub_id', $hub->id)->findOrFail($validated['vpn_peer_id']);
+        $proto = $validated['protocol'];
+        $publicPort = ! empty($validated['public_port'])
+            ? (int) $validated['public_port']
+            : $this->vpnService->nextAvailablePublicPort($hub, $validated['service_preset'], $proto);
+
+        $portTaken = $hub->portForwards()
+            ->where('protocol', $proto)
+            ->where('public_port', $publicPort)
+            ->exists();
+
+        if (! $portTaken && $proto === 'tcp') {
+            $portTaken = $hub->peers()->where('nat_api_port', $publicPort)->exists();
+        }
+
+        if ($portTaken) {
+            return redirect()->back()->withErrors([
+                'public_port' => "Port publik {$publicPort}/{$proto} sudah digunakan rule DST-NAT lain di CHR.",
+            ]);
+        }
+
+        $pf = VpnPortForward::create([
+            'vpn_hub_id' => $hub->id,
+            'vpn_peer_id' => $peer->id,
+            'label' => trim($validated['label']),
+            'service_preset' => $validated['service_preset'],
+            'protocol' => $proto,
+            'public_port' => $publicPort,
+            'target_ip' => trim((string) ($validated['target_ip'] ?? '')) ?: $peer->vpn_ip,
+            'target_port' => (int) $validated['target_port'],
+            'is_active' => true,
+            'synced_to_chr' => false,
+            'notes' => trim((string) ($validated['notes'] ?? '')) ?: null,
+        ]);
+
+        if ((bool) ($validated['sync_chr'] ?? true) && ! app()->runningUnitTests()) {
+            try {
+                $this->vpnService->syncPortForwardToChr($hub, $pf);
+            } catch (Throwable $e) {
+                return redirect()
+                    ->route('radius.vpn')
+                    ->with('warning', "Rule DST-NAT {$pf->label} (:{$pf->public_port}) disimpan di panel, namun gagal push ke CHR: ".$e->getMessage());
+            }
+        }
+
+        return redirect()
+            ->route('radius.vpn')
+            ->with('success', "Rule DST-NAT {$pf->label} ({$hub->public_host}:{$pf->public_port} → {$pf->target_ip}:{$pf->target_port}) berhasil ditambahkan di CHR.");
+    }
+
+    public function togglePortForward(VpnPortForward $portForward): RedirectResponse
+    {
+        $hub = $portForward->hub;
+        $portForward->update(['is_active' => ! (bool) $portForward->is_active]);
+
+        if ($hub && ! app()->runningUnitTests()) {
+            try {
+                $this->vpnService->syncPortForwardToChr($hub, $portForward->fresh());
+            } catch (Throwable $e) {
+                return redirect()
+                    ->route('radius.vpn')
+                    ->with('warning', 'Status rule disimpan di panel, namun gagal update di CHR: '.$e->getMessage());
+            }
+        }
+
+        $state = $portForward->is_active ? 'diaktifkan' : 'dinonaktifkan';
+
+        return redirect()
+            ->route('radius.vpn')
+            ->with('success', "DST-NAT {$portForward->label} (:{$portForward->public_port}) berhasil {$state}.");
+    }
+
+    public function destroyPortForward(VpnPortForward $portForward): RedirectResponse
+    {
+        $hub = $portForward->hub;
+        $label = $portForward->label;
+        $pubPort = $portForward->public_port;
+        $warning = null;
+
+        if ($hub && ! app()->runningUnitTests()) {
+            try {
+                $this->vpnService->removePortForwardFromChr($hub, $portForward);
+            } catch (Throwable $e) {
+                $warning = $e->getMessage();
+            }
+        }
+
+        $portForward->delete();
+
+        if ($warning) {
+            return redirect()
+                ->route('radius.vpn')
+                ->with('warning', "DST-NAT {$label} (:{$pubPort}) dihapus dari panel, namun gagal hapus di CHR: {$warning}");
+        }
+
+        return redirect()
+            ->route('radius.vpn')
+            ->with('success', "Rule DST-NAT {$label} (:{$pubPort}) berhasil dihapus dari panel & MikroTik CHR.");
+    }
+
     public function syncPeer(VpnPeer $peer): RedirectResponse
     {
         $hub = $peer->hub;
@@ -396,6 +749,21 @@ class VpnController extends Controller
 
         try {
             $this->vpnService->syncPeerToChr($hub, $peer);
+
+            $pfSynced = 0;
+            foreach ($peer->portForwards()->get() as $pf) {
+                $this->vpnService->syncPortForwardToChr($hub, $pf);
+                $pfSynced++;
+            }
+
+            if (($peer->purpose ?: 'radius') === 'remote') {
+                $pfNote = $pfSynced > 0 ? " + {$pfSynced} rule DST-NAT" : '';
+
+                return redirect()
+                    ->route('radius.vpn')
+                    ->with('success', "Akun VPN Remote \"{$peer->name}\" ({$peer->vpn_ip}) berhasil disinkronkan ke CHR{$pfNote}.");
+            }
+
             $reg = $this->vpnService->registerPeerAsRouterAndNas($hub, $peer);
 
             $profileNote = $reg['profiles_created'] > 0
@@ -462,15 +830,11 @@ class VpnController extends Controller
         $warnings = [];
 
         if ($hub) {
-            // 1. Clean up VPN client & static routes on the branch MikroTik FIRST while tunnel is still active
-            if (! app()->runningUnitTests()) {
+            // 1. Clean up VPN client & static routes on the branch MikroTik FIRST while tunnel is still active (RADIUS branch peers)
+            if (($peer->purpose ?: 'radius') !== 'remote' && ! app()->runningUnitTests()) {
                 $clientRes = $this->vpnService->cleanupBranchClientVpn($hub, $peer);
                 if ($clientRes['cleaned']) {
-                    $notes[] = sprintf(
-                        'konfigurasi VPN (%d) & route (%d) di MikroTik cabang dihapus',
-                        $clientRes['removed_vpn'],
-                        $clientRes['removed_routes']
-                    );
+                    $notes[] = 'pembersihan VPN & route di MikroTik cabang dijadwalkan otomatis (~2 detik)';
                 } elseif (! empty($clientRes['error'])) {
                     $warnings[] = 'pembersihan VPN/route di MikroTik cabang gagal ('.$clientRes['error'].')';
                 }

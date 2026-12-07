@@ -61,6 +61,11 @@ class VpnHub extends Model
         return $this->hasMany(VpnPeer::class)->orderBy('id');
     }
 
+    public function portForwards(): HasMany
+    {
+        return $this->hasMany(VpnPortForward::class)->orderBy('public_port');
+    }
+
     public function cidrPrefix(): int
     {
         if (str_contains((string) $this->subnet, '/')) {

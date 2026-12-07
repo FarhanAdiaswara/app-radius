@@ -1,5 +1,13 @@
 # Changelog — RadiusOps (app-radius)
 
+## [1.6.0] - 2026-12-07
+### Fitur Baru
+- **Manajemen VPN Remote Mandiri** di halaman **VPN Hub CHR** (`/radius/vpn`): buat akun VPN non-RADIUS (WireGuard / L2TP / SSTP) untuk akses remote Winbox, WebFig, API, SSH, atau port custom tanpa terdaftar ke FreeRADIUS.
+- **Manajemen Remote Ports / DST-NAT CHR**: tambah, aktifkan/nonaktifkan, hapus, dan salin alamat publik `host:port` DST-NAT secara otomatis di MikroTik CHR (preset cepat **Winbox `8291`**, **WebFig `80`**, **API `8728`**, **SSH `22`**, maupun **Custom Port**) baik untuk router cabang RADIUS maupun akun VPN Remote Mandiri.
+- Alokasi port publik CHR otomatis mulai `18000+` bebas bentrok (`18291+` Winbox, `18080+` WebFig, `18701+` API, `18022+` SSH, `18500+` Custom) + dukungan integrasi `vpn_port_forwards` di **Backup & Restore**.
+### Perbaikan
+- Perbaikan pembersihan otomatis VPN saat menghapus router cabang di **VPN Hub CHR**: kini menggunakan one-shot `/system/scheduler` 2 detik yang berjalan lokal di MikroTik cabang (lalu menghapus dirinya sendiri), sehingga selain route statis, interface VPN (`wg-radiusops` / `l2tp-radiusops` / `sstp-radiusops`), WireGuard peers, dan IP VPN ikut terhapus tuntas tanpa terputus di tengah jalan.
+
 ## [1.5.0] - 2026-12-07
 ### Fitur Baru
 - Modul **VPN Hub MikroTik CHR** (`/radius/vpn`) untuk menghubungkan server FreeRADIUS lokal ke MikroTik cabang lintas jaringan / beda ISP melalui MikroTik CHR IP Publik.

@@ -7,6 +7,7 @@ use App\Models\ServicePackage;
 use App\Models\User;
 use App\Models\VpnHub;
 use App\Models\VpnPeer;
+use App\Models\VpnPortForward;
 use App\Services\VpnHubService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -170,5 +171,120 @@ class VpnTunnelTest extends TestCase
         $okDelete->assertRedirect('/radius/vpn');
         $okDelete->assertSessionHas('success');
         $this->assertDatabaseMissing('vpn_peers', ['id' => $wgPeer->id]);
+    }
+
+    public function test_can_manage_standalone_remote_vpn_accounts_and_dst_nat_port_forwards(): void
+    {
+        $admin = User::factory()->create(['is_active' => true]);
+
+        // 1. Setup Hub
+        $hub = VpnHub::create([
+            'name' => 'CHR-Remote-Hub',
+            'public_host' => 'vpn.example.id',
+            'api_port' => 8728,
+            'api_username' => 'admin',
+            'api_password' => 'secret',
+            'vm_protocol' => 'wireguard',
+            'subnet' => '10.99.0.0/24',
+            'hub_vpn_ip' => '10.99.0.1',
+            'server_vpn_ip' => '10.99.0.2',
+            'wg_interface' => 'wg-radiusops',
+            'wg_port' => 51820,
+            'ppp_profile' => 'vpn-radiusops',
+            'chr_wg_public_key' => base64_encode(random_bytes(32)),
+        ]);
+
+        // 2. Create standalone Remote VPN account with Winbox + WebFig + Custom OLT port
+        $res = $this->actingAs($admin)->post('/radius/vpn/remote-peers', [
+            'name' => 'MikroTik-Gudang',
+            'protocol' => 'l2tp',
+            'ppp_username' => 'rem-gudang',
+            'ppp_password' => 'PassGudang123',
+            'sync_chr' => false,
+            'preset_winbox' => true,
+            'preset_webfig' => true,
+            'preset_api' => false,
+            'preset_ssh' => false,
+            'custom_label' => 'OLT-Web',
+            'custom_target_port' => 8080,
+        ]);
+        $res->assertRedirect('/radius/vpn');
+
+        $remotePeer = VpnPeer::where('name', 'MikroTik-Gudang')->firstOrFail();
+        $this->assertSame('remote', $remotePeer->purpose);
+        $this->assertSame('10.99.0.10', $remotePeer->vpn_ip);
+        $this->assertSame('rem-gudang', $remotePeer->ppp_username);
+        $this->assertDatabaseMissing('routers', ['host' => '10.99.0.10']);
+
+        $this->assertDatabaseHas('vpn_port_forwards', [
+            'vpn_peer_id' => $remotePeer->id,
+            'service_preset' => 'winbox',
+            'public_port' => 18291,
+            'target_port' => 8291,
+        ]);
+        $this->assertDatabaseHas('vpn_port_forwards', [
+            'vpn_peer_id' => $remotePeer->id,
+            'service_preset' => 'webfig',
+            'public_port' => 18080,
+            'target_port' => 80,
+        ]);
+        $this->assertDatabaseHas('vpn_port_forwards', [
+            'vpn_peer_id' => $remotePeer->id,
+            'service_preset' => 'custom',
+            'label' => 'OLT-Web',
+            'public_port' => 18500,
+            'target_port' => 8080,
+        ]);
+
+        // 3. Script for standalone remote VPN must NOT contain /radius add, and must list Remote Access Endpoints
+        $scriptRes = $this->actingAs($admin)->getJson("/radius/vpn/peers/{$remotePeer->id}/script");
+        $scriptRes->assertOk()->assertJsonPath('ok', true);
+        $script = (string) $scriptRes->json('script');
+        $this->assertStringContainsString('/interface l2tp-client add', $script);
+        $this->assertStringContainsString('# Remote Access Endpoints (via DST-NAT CHR):', $script);
+        $this->assertStringContainsString('vpn.example.id:18291 -> 10.99.0.10:8291', $script);
+        $this->assertStringNotContainsString('/radius add', $script);
+
+        // 4. Add manual SSH DST-NAT rule on the remote peer
+        $addPf = $this->actingAs($admin)->post('/radius/vpn/port-forwards', [
+            'vpn_peer_id' => $remotePeer->id,
+            'service_preset' => 'ssh',
+            'label' => 'SSH-Router',
+            'protocol' => 'tcp',
+            'target_port' => 22,
+            'sync_chr' => false,
+        ]);
+        $addPf->assertRedirect('/radius/vpn');
+
+        $sshPf = VpnPortForward::where('label', 'SSH-Router')->firstOrFail();
+        $this->assertSame(18022, $sshPf->public_port);
+        $this->assertTrue($sshPf->is_active);
+
+        // 5. Duplicate public port on same protocol must fail validation
+        $dupPf = $this->actingAs($admin)->post('/radius/vpn/port-forwards', [
+            'vpn_peer_id' => $remotePeer->id,
+            'service_preset' => 'winbox',
+            'label' => 'Winbox-Dup',
+            'protocol' => 'tcp',
+            'public_port' => 18291,
+            'target_port' => 8291,
+            'sync_chr' => false,
+        ]);
+        $dupPf->assertSessionHasErrors('public_port');
+
+        // 6. Toggle port forward and toggle remote peer
+        $this->actingAs($admin)->post("/radius/vpn/port-forwards/{$sshPf->id}/toggle")->assertRedirect('/radius/vpn');
+        $this->assertFalse($sshPf->fresh()->is_active);
+
+        $this->actingAs($admin)->post("/radius/vpn/peers/{$remotePeer->id}/toggle")->assertRedirect('/radius/vpn');
+        $this->assertFalse($remotePeer->fresh()->is_active);
+
+        // 7. Delete port forward & delete remote peer (cascades remaining port forwards)
+        $this->actingAs($admin)->delete("/radius/vpn/port-forwards/{$sshPf->id}")->assertRedirect('/radius/vpn');
+        $this->assertDatabaseMissing('vpn_port_forwards', ['id' => $sshPf->id]);
+
+        $this->actingAs($admin)->delete("/radius/vpn/peers/{$remotePeer->id}")->assertRedirect('/radius/vpn');
+        $this->assertDatabaseMissing('vpn_peers', ['id' => $remotePeer->id]);
+        $this->assertSame(0, VpnPortForward::where('vpn_hub_id', $hub->id)->count());
     }
 }

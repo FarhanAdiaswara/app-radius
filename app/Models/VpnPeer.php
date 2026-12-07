@@ -4,12 +4,14 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class VpnPeer extends Model
 {
     protected $fillable = [
         'vpn_hub_id',
         'router_id',
+        'purpose',
         'name',
         'protocol',
         'vpn_ip',
@@ -59,5 +61,10 @@ class VpnPeer extends Model
     public function router(): BelongsTo
     {
         return $this->belongsTo(Router::class);
+    }
+
+    public function portForwards(): HasMany
+    {
+        return $this->hasMany(VpnPortForward::class, 'vpn_peer_id')->orderBy('public_port');
     }
 }

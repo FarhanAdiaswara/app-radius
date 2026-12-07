@@ -14,13 +14,16 @@ import {
     KeyRound,
     Link2,
     Loader2,
+    Monitor,
     Network,
     Plus,
     Power,
     RefreshCw,
+    Router as RouterIcon,
     Save,
     Server,
     Settings2,
+    Share2,
     Shield,
     Terminal,
     Trash2,
@@ -36,8 +39,14 @@ import { useToast } from '../../Composables/useToast';
 const props = defineProps({
     hub: { type: Object, default: null },
     peers: { type: Array, default: () => [] },
+    remotePeers: { type: Array, default: () => [] },
+    portForwards: { type: Array, default: () => [] },
     nextVpnIp: { type: String, default: '10.99.0.10' },
     nextNatApiPort: { type: Number, default: 18701 },
+    nextPorts: {
+        type: Object,
+        default: () => ({ winbox: 18291, webfig: 18080, api: 18701, ssh: 18022, custom: 18500 }),
+    },
     vmStatus: { type: Object, default: () => ({ connected: false }) },
     canManageVmVpn: { type: Boolean, default: false },
     isLinux: { type: Boolean, default: false },
@@ -53,9 +62,12 @@ const checkingStatus = ref(false);
 const syncingHub = ref(false);
 const showHubApiPass = ref(false);
 const showIpsecPass = ref(false);
+const activeTab = ref('radius'); // 'radius' | 'remote' | 'ports'
 const showHubForm = ref(!props.hub);
 const showAdvancedHub = ref(false);
 const showPeerModal = ref(false);
+const showRemoteModal = ref(false);
+const showPortModal = ref(false);
 const showScriptModal = ref(false);
 const scriptData = ref(null);
 const loadingScript = ref(false);
@@ -318,6 +330,129 @@ const deletePeer = async (peer) => {
     });
     if (!ok) return;
     router.delete(`/radius/vpn/peers/${peer.id}`, { preserveScroll: true });
+};
+
+const remoteForm = useForm({
+    name: '',
+    protocol: 'l2tp',
+    vpn_ip: props.nextVpnIp,
+    ppp_username: '',
+    ppp_password: '',
+    notes: '',
+    sync_chr: true,
+    preset_winbox: true,
+    preset_webfig: false,
+    preset_api: false,
+    preset_ssh: false,
+    custom_label: '',
+    custom_target_port: '',
+    custom_public_port: '',
+});
+
+const pfPresets = [
+    { value: 'winbox', label: 'Winbox', targetPort: 8291, protocol: 'tcp' },
+    { value: 'webfig', label: 'WebFig', targetPort: 80, protocol: 'tcp' },
+    { value: 'api', label: 'RouterOS API', targetPort: 8728, protocol: 'tcp' },
+    { value: 'ssh', label: 'SSH', targetPort: 22, protocol: 'tcp' },
+    { value: 'custom', label: 'Custom Port', targetPort: 8080, protocol: 'tcp' },
+];
+
+const pfProtocolOptions = [
+    { value: 'tcp', label: 'TCP' },
+    { value: 'udp', label: 'UDP' },
+];
+
+const portForm = useForm({
+    vpn_peer_id: '',
+    service_preset: 'winbox',
+    label: 'Winbox',
+    protocol: 'tcp',
+    public_port: props.nextPorts?.winbox || 18291,
+    target_ip: '',
+    target_port: 8291,
+    notes: '',
+    sync_chr: true,
+});
+
+const allPeerOptions = computed(() => [
+    ...props.peers.map((p) => ({ value: p.id, label: `[RADIUS] ${p.name} (${p.vpn_ip})`, vpn_ip: p.vpn_ip })),
+    ...props.remotePeers.map((p) => ({ value: p.id, label: `[Remote] ${p.name} (${p.vpn_ip})`, vpn_ip: p.vpn_ip })),
+]);
+
+const openRemoteModal = () => {
+    remoteForm.reset();
+    remoteForm.vpn_ip = props.nextVpnIp;
+    remoteForm.protocol = props.hub?.vm_protocol === 'wireguard' ? 'wireguard' : 'l2tp';
+    remoteForm.sync_chr = true;
+    remoteForm.preset_winbox = true;
+    showRemoteModal.value = true;
+};
+
+const submitRemotePeer = () => {
+    remoteForm.post('/radius/vpn/remote-peers', {
+        preserveScroll: true,
+        onSuccess: () => {
+            showRemoteModal.value = false;
+            activeTab.value = 'remote';
+        },
+    });
+};
+
+const selectPfPreset = (presetVal) => {
+    const found = pfPresets.find((x) => x.value === presetVal) || pfPresets[0];
+    portForm.service_preset = found.value;
+    portForm.label = found.value === 'custom' ? '' : found.label;
+    portForm.target_port = found.targetPort;
+    portForm.protocol = found.protocol;
+    portForm.public_port = props.nextPorts?.[found.value] || 18500;
+};
+
+const openPortModal = (preselectPeer = null) => {
+    portForm.reset();
+    selectPfPreset('winbox');
+    const target = preselectPeer || props.peers[0] || props.remotePeers[0] || null;
+    if (target) {
+        portForm.vpn_peer_id = target.id;
+        portForm.target_ip = target.vpn_ip;
+    }
+    portForm.sync_chr = true;
+    showPortModal.value = true;
+};
+
+const onPortPeerChange = (peerId) => {
+    const found = allPeerOptions.value.find((o) => Number(o.value) === Number(peerId));
+    if (found) {
+        portForm.target_ip = found.vpn_ip;
+    }
+};
+
+const submitPortForward = () => {
+    portForm.post('/radius/vpn/port-forwards', {
+        preserveScroll: true,
+        onSuccess: () => {
+            showPortModal.value = false;
+        },
+    });
+};
+
+const togglePeer = (peer) => {
+    router.post(`/radius/vpn/peers/${peer.id}/toggle`, {}, { preserveScroll: true });
+};
+
+const togglePortForward = (pf) => {
+    router.post(`/radius/vpn/port-forwards/${pf.id}/toggle`, {}, { preserveScroll: true });
+};
+
+const deletePortForward = async (pf) => {
+    const ok = await confirmDialog({
+        title: 'Hapus Rule DST-NAT?',
+        message: 'Rule port forwarding DST-NAT ini akan dihapus dari MikroTik CHR dan panel.',
+        detail: `${pf.label} • ${props.hub?.public_host || 'CHR'}:${pf.public_port} → ${pf.target_ip}:${pf.target_port}`,
+        confirmText: 'Ya, Hapus Rule',
+        variant: 'danger',
+    });
+    if (!ok) return;
+    router.delete(`/radius/vpn/port-forwards/${pf.id}`, { preserveScroll: true });
 };
 
 const protocolBadge = (proto) => {
@@ -749,37 +884,96 @@ const protocolBadge = (proto) => {
                 </div>
             </div>
 
-            <!-- Section 2: Daftar Router Cabang (VPN Peers) -->
+            <!-- Section 2: Manajemen Peer VPN & Remote Port Forwarding (3 Tabs) -->
             <div class="rounded-2xl bg-white dark:bg-[#141a33] border border-slate-200/80 dark:border-slate-800/80 shadow-xs overflow-hidden">
-                <div class="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800">
-                    <div>
-                        <h2 class="text-base font-bold text-slate-900 dark:text-white">
-                            2. Router MikroTik Cabang (Beda Jaringan / ISP)
-                        </h2>
-                        <p class="text-xs text-slate-500 dark:text-slate-400">
-                            Setiap router cabang mendapat IP VPN statis, akun VPN otomatis di CHR, dan script 1× copy-paste (VPN + RADIUS).
-                        </p>
+                <!-- Tab Header + Context Action Button -->
+                <div class="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800">
+                    <div class="flex flex-wrap items-center gap-1.5 bg-slate-100/80 dark:bg-[#0e1427] p-1 rounded-xl w-fit">
+                        <button
+                            type="button"
+                            @click="activeTab = 'radius'"
+                            :class="[
+                                'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                                activeTab === 'radius'
+                                    ? 'bg-white dark:bg-[#1a2242] text-[#4A24B7] dark:text-white shadow-xs'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200',
+                            ]"
+                        >
+                            <Wifi class="w-3.5 h-3.5" />
+                            <span>Router Cabang RADIUS ({{ peers.length }})</span>
+                        </button>
+                        <button
+                            type="button"
+                            @click="activeTab = 'remote'"
+                            :class="[
+                                'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                                activeTab === 'remote'
+                                    ? 'bg-white dark:bg-[#1a2242] text-[#4A24B7] dark:text-white shadow-xs'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200',
+                            ]"
+                        >
+                            <Monitor class="w-3.5 h-3.5" />
+                            <span>VPN Remote Mandiri ({{ remotePeers.length }})</span>
+                        </button>
+                        <button
+                            type="button"
+                            @click="activeTab = 'ports'"
+                            :class="[
+                                'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                                activeTab === 'ports'
+                                    ? 'bg-white dark:bg-[#1a2242] text-[#4A24B7] dark:text-white shadow-xs'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200',
+                            ]"
+                        >
+                            <Share2 class="w-3.5 h-3.5" />
+                            <span>Remote Ports / DST-NAT ({{ portForwards.length }})</span>
+                        </button>
                     </div>
 
-                    <button
-                        type="button"
-                        :disabled="!hub"
-                        @click="openPeerModal"
-                        class="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#0EA5C6] to-[#14C3D6] hover:brightness-105 shadow-md shadow-cyan-500/20 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
-                    >
-                        <Plus class="w-4 h-4" />
-                        <span>Tambah Router Cabang</span>
-                    </button>
+                    <div class="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                            v-if="activeTab === 'radius'"
+                            type="button"
+                            :disabled="!hub"
+                            @click="openPeerModal"
+                            class="inline-flex items-center justify-center gap-2 h-9 px-4 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#0EA5C6] to-[#14C3D6] hover:brightness-105 shadow-sm disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                            <Plus class="w-4 h-4" />
+                            <span>Tambah Router Cabang</span>
+                        </button>
+
+                        <button
+                            v-else-if="activeTab === 'remote'"
+                            type="button"
+                            :disabled="!hub"
+                            @click="openRemoteModal"
+                            class="inline-flex items-center justify-center gap-2 h-9 px-4 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#562FD6] to-[#14C3D6] hover:brightness-105 shadow-sm disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                            <Plus class="w-4 h-4" />
+                            <span>Buat Akun VPN Remote</span>
+                        </button>
+
+                        <button
+                            v-else
+                            type="button"
+                            :disabled="!hub || (!peers.length && !remotePeers.length)"
+                            @click="openPortModal()"
+                            class="inline-flex items-center justify-center gap-2 h-9 px-4 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#562FD6] to-[#6F4AE6] hover:brightness-105 shadow-sm disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                            <Plus class="w-4 h-4" />
+                            <span>Tambah Port DST-NAT</span>
+                        </button>
+                    </div>
                 </div>
 
-                <div class="overflow-x-auto">
+                <!-- TAB 1: Router Cabang RADIUS -->
+                <div v-if="activeTab === 'radius'" class="overflow-x-auto">
                     <table class="w-full text-left text-xs">
                         <thead class="bg-slate-50 dark:bg-[#0e1427] text-[10.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
                             <tr>
                                 <th class="px-4 py-3 font-bold">Router Cabang</th>
-                                <th class="px-4 py-3 font-bold">Protokol</th>
-                                <th class="px-4 py-3 font-bold">IP VPN Statis</th>
-                                <th class="px-4 py-3 font-bold">DST-NAT API (CHR)</th>
+                                <th class="px-4 py-3 font-bold">Protokol &amp; IP VPN</th>
+                                <th class="px-4 py-3 font-bold">Remote DST-NAT (CHR)</th>
                                 <th class="px-4 py-3 font-bold">Layanan &amp; Secret</th>
                                 <th class="px-4 py-3 font-bold">Status</th>
                                 <th class="px-4 py-3 font-bold text-right">Aksi</th>
@@ -796,32 +990,59 @@ const protocolBadge = (proto) => {
                                     <div v-if="p.notes" class="text-[11px] text-slate-400 truncate max-w-[200px]">{{ p.notes }}</div>
                                 </td>
                                 <td class="px-4 py-3">
-                                    <span :class="['px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase', protocolBadge(p.protocol)]">
-                                        {{ p.protocol }}
-                                    </span>
-                                </td>
-                                <td class="px-4 py-3 font-mono font-bold text-slate-800 dark:text-slate-100">
-                                    {{ p.vpn_ip }}
+                                    <div class="flex items-center gap-2">
+                                        <span :class="['px-2 py-0.5 rounded-full text-[10.5px] font-bold uppercase', protocolBadge(p.protocol)]">
+                                            {{ p.protocol }}
+                                        </span>
+                                        <span class="font-mono font-bold text-slate-800 dark:text-slate-100">{{ p.vpn_ip }}</span>
+                                    </div>
                                 </td>
                                 <td class="px-4 py-3">
-                                    <div v-if="p.nat_api_enabled && p.nat_api_port && hub?.public_host" class="flex items-center gap-1.5">
+                                    <div class="flex flex-wrap items-center gap-1.5">
                                         <button
+                                            v-if="p.nat_api_enabled && p.nat_api_port && hub?.public_host"
                                             type="button"
                                             @click="copyText(`${hub.public_host}:${p.nat_api_port}`, `nat-${p.id}`)"
-                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-mono text-[11px] font-bold hover:bg-indigo-500/20 cursor-pointer"
-                                            :title="`Forward ke ${p.vpn_ip}:${p.api_port} — klik untuk salin`"
+                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-mono text-[10.5px] font-bold hover:bg-indigo-500/20 cursor-pointer"
+                                            :title="`API → ${p.vpn_ip}:${p.api_port} (klik salin)`"
                                         >
-                                            <span>{{ hub.public_host }}:{{ p.nat_api_port }}</span>
+                                            <span>API :{{ p.nat_api_port }}</span>
                                             <Check v-if="copiedKey === `nat-${p.id}`" class="w-3 h-3 text-emerald-500" />
                                             <Copy v-else class="w-3 h-3 opacity-70" />
                                         </button>
-                                        <span class="text-[10.5px] font-mono text-slate-400">→ :{{ p.api_port }}</span>
+
+                                        <button
+                                            v-for="pf in (p.port_forwards || [])"
+                                            :key="pf.id"
+                                            type="button"
+                                            @click="copyText(`${hub?.public_host || ''}:${pf.public_port}`, `pf-${pf.id}`)"
+                                            :class="[
+                                                'inline-flex items-center gap-1 px-2 py-0.5 rounded-lg font-mono text-[10.5px] font-bold cursor-pointer',
+                                                pf.is_active
+                                                    ? 'bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20'
+                                                    : 'bg-slate-200 dark:bg-slate-800 text-slate-400 line-through',
+                                            ]"
+                                            :title="`${pf.label} → ${pf.target_ip}:${pf.target_port} (klik salin ${hub?.public_host}:${pf.public_port})`"
+                                        >
+                                            <span>{{ pf.label }} :{{ pf.public_port }}</span>
+                                            <Check v-if="copiedKey === `pf-${pf.id}`" class="w-3 h-3 text-emerald-500" />
+                                            <Copy v-else class="w-3 h-3 opacity-70" />
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            @click="openPortModal(p)"
+                                            class="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-[10.5px] font-semibold text-slate-500 hover:text-[#562FD6] hover:border-[#562FD6]/50 cursor-pointer"
+                                            title="Tambah port remote (Winbox / WebFig / SSH / Custom)"
+                                        >
+                                            <Plus class="w-3 h-3" />
+                                            <span>Port</span>
+                                        </button>
                                     </div>
-                                    <span v-else class="text-[11px] text-slate-400">Nonaktif</span>
                                 </td>
                                 <td class="px-4 py-3">
                                     <div class="font-semibold text-slate-700 dark:text-slate-200 uppercase text-[11px]">{{ p.service_type }}</div>
-                                    <div class="text-[11px] font-mono text-slate-400">Secret: {{ p.radius_secret }}</div>
+                                    <div class="text-[11px] font-mono text-slate-400">{{ p.radius_secret }}</div>
                                 </td>
                                 <td class="px-4 py-3">
                                     <div class="flex flex-wrap items-center gap-1.5">
@@ -833,10 +1054,10 @@ const protocolBadge = (proto) => {
                                                     : 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
                                             ]"
                                         >
-                                            {{ p.synced_to_chr ? 'CHR Synced' : 'Belum Sync CHR' }}
+                                            {{ p.synced_to_chr ? 'CHR OK' : 'Belum Sync' }}
                                         </span>
                                         <span
-                                            v-if="p.router_id"
+                                            v-if="p.in_nas"
                                             class="px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
                                         >
                                             NAS Aktif
@@ -858,7 +1079,7 @@ const protocolBadge = (proto) => {
                                             type="button"
                                             @click="syncPeer(p)"
                                             class="p-1.5 rounded-lg text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/15 cursor-pointer"
-                                            title="Sync ulang ke CHR & NAS"
+                                            title="Sync ulang ke CHR, NAS & Push Profil"
                                         >
                                             <RefreshCw class="w-3.5 h-3.5" />
                                         </button>
@@ -878,10 +1099,10 @@ const protocolBadge = (proto) => {
                                 </td>
                             </tr>
                             <tr v-if="!peers.length">
-                                <td colspan="7" class="px-4 py-10 text-center text-slate-400">
+                                <td colspan="6" class="px-4 py-10 text-center text-slate-400">
                                     {{
                                         hub
-                                            ? 'Belum ada router cabang. Klik "Tambah Router Cabang" untuk membuat peer VPN & script MikroTik otomatis.'
+                                            ? 'Belum ada router cabang RADIUS. Klik "Tambah Router Cabang" untuk membuat tunnel & script MikroTik otomatis.'
                                             : 'Simpan konfigurasi MikroTik CHR VPN Hub di atas terlebih dahulu.'
                                     }}
                                 </td>
@@ -889,8 +1110,379 @@ const protocolBadge = (proto) => {
                         </tbody>
                     </table>
                 </div>
+
+                <!-- TAB 2: Akun VPN Remote Mandiri (Non-RADIUS — Remote Winbox, WebFig, dll.) -->
+                <div v-else-if="activeTab === 'remote'" class="overflow-x-auto">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-slate-50 dark:bg-[#0e1427] text-[10.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            <tr>
+                                <th class="px-4 py-3 font-bold">Nama Perangkat / Akun</th>
+                                <th class="px-4 py-3 font-bold">Protokol &amp; Akun VPN</th>
+                                <th class="px-4 py-3 font-bold">IP VPN Statis</th>
+                                <th class="px-4 py-3 font-bold">Akses Remote (DST-NAT CHR)</th>
+                                <th class="px-4 py-3 font-bold">Status</th>
+                                <th class="px-4 py-3 font-bold text-right">Aksi</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                            <tr
+                                v-for="r in remotePeers"
+                                :key="r.id"
+                                class="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
+                            >
+                                <td class="px-4 py-3">
+                                    <div class="font-bold text-slate-900 dark:text-white">{{ r.name }}</div>
+                                    <div v-if="r.notes" class="text-[11px] text-slate-400 truncate max-w-[200px]">{{ r.notes }}</div>
+                                </td>
+                                <td class="px-4 py-3">
+                                    <span :class="['px-2 py-0.5 rounded-full text-[10.5px] font-bold uppercase', protocolBadge(r.protocol)]">
+                                        {{ r.protocol }}
+                                    </span>
+                                    <div v-if="r.ppp_username" class="text-[11px] font-mono text-slate-400 mt-0.5">{{ r.ppp_username }}</div>
+                                </td>
+                                <td class="px-4 py-3 font-mono font-bold text-slate-800 dark:text-slate-100">
+                                    {{ r.vpn_ip }}
+                                </td>
+                                <td class="px-4 py-3">
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                        <button
+                                            v-for="pf in (r.port_forwards || [])"
+                                            :key="pf.id"
+                                            type="button"
+                                            @click="copyText(`${hub?.public_host || ''}:${pf.public_port}`, `rpf-${pf.id}`)"
+                                            :class="[
+                                                'inline-flex items-center gap-1 px-2 py-0.5 rounded-lg font-mono text-[10.5px] font-bold cursor-pointer',
+                                                pf.is_active
+                                                    ? 'bg-[#562FD6]/12 text-[#562FD6] dark:text-[#A78BFA] hover:bg-[#562FD6]/20'
+                                                    : 'bg-slate-200 dark:bg-slate-800 text-slate-400 line-through',
+                                            ]"
+                                            :title="`Klik salin ${hub?.public_host}:${pf.public_port} → ${pf.target_ip}:${pf.target_port}`"
+                                        >
+                                            <span>{{ pf.label }} :{{ pf.public_port }}</span>
+                                            <Check v-if="copiedKey === `rpf-${pf.id}`" class="w-3 h-3 text-emerald-500" />
+                                            <Copy v-else class="w-3 h-3 opacity-70" />
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            @click="openPortModal(r)"
+                                            class="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-[10.5px] font-semibold text-slate-500 hover:text-[#562FD6] hover:border-[#562FD6]/50 cursor-pointer"
+                                        >
+                                            <Plus class="w-3 h-3" />
+                                            <span>Port</span>
+                                        </button>
+                                    </div>
+                                </td>
+                                <td class="px-4 py-3">
+                                    <button
+                                        type="button"
+                                        @click="togglePeer(r)"
+                                        :class="[
+                                            'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold cursor-pointer transition-colors',
+                                            r.is_active
+                                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                                                : 'bg-slate-200 dark:bg-slate-800 text-slate-500 hover:bg-slate-300 dark:hover:bg-slate-700',
+                                        ]"
+                                        title="Klik untuk aktifkan / nonaktifkan di CHR"
+                                    >
+                                        <Power class="w-3 h-3" />
+                                        <span>{{ r.is_active ? 'Aktif' : 'Nonaktif' }}</span>
+                                    </button>
+                                </td>
+                                <td class="px-4 py-3">
+                                    <div class="flex items-center justify-end gap-1.5">
+                                        <button
+                                            type="button"
+                                            @click="openScriptModal(r)"
+                                            class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-[#562FD6]/10 text-[#562FD6] dark:text-[#A78BFA] hover:bg-[#562FD6]/20 cursor-pointer"
+                                        >
+                                            <Code2 class="w-3.5 h-3.5" />
+                                            <span>Script</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            @click="deletePeer(r)"
+                                            class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                                            title="Hapus akun VPN remote & semua rule DST-NAT-nya"
+                                        >
+                                            <Trash2 class="w-3.5 h-3.5" />
+                                        </button>
+                                    </div>
+                                </td>
+                            </tr>
+                            <tr v-if="!remotePeers.length">
+                                <td colspan="6" class="px-4 py-10 text-center text-slate-400">
+                                    Belum ada akun VPN Remote mandiri. Klik "Buat Akun VPN Remote" untuk remote Winbox / WebFig / SSH router di luar RADIUS.
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- TAB 3: Remote Ports / DST-NAT CHR Manager -->
+                <div v-else class="overflow-x-auto">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-slate-50 dark:bg-[#0e1427] text-[10.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            <tr>
+                                <th class="px-4 py-3 font-bold">Layanan</th>
+                                <th class="px-4 py-3 font-bold">Router / Peer VPN</th>
+                                <th class="px-4 py-3 font-bold">Endpoint Remote Publik (Klik Salin)</th>
+                                <th class="px-4 py-3 font-bold">Target Internal</th>
+                                <th class="px-4 py-3 font-bold">Status CHR</th>
+                                <th class="px-4 py-3 font-bold text-right">Aksi</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                            <tr
+                                v-for="pf in portForwards"
+                                :key="pf.id"
+                                class="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
+                            >
+                                <td class="px-4 py-3">
+                                    <div class="font-bold text-slate-900 dark:text-white">{{ pf.label }}</div>
+                                    <div class="text-[10.5px] uppercase font-mono text-slate-400">{{ pf.protocol }} • {{ pf.service_preset }}</div>
+                                </td>
+                                <td class="px-4 py-3">
+                                    <div class="font-semibold text-slate-800 dark:text-slate-200">{{ pf.peer_name }}</div>
+                                    <div class="text-[11px] font-mono text-slate-400">{{ pf.peer_vpn_ip }}</div>
+                                </td>
+                                <td class="px-4 py-3">
+                                    <button
+                                        type="button"
+                                        @click="copyText(`${hub?.public_host || ''}:${pf.public_port}`, `allpf-${pf.id}`)"
+                                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#562FD6]/10 text-[#562FD6] dark:text-[#A78BFA] font-mono text-xs font-bold hover:bg-[#562FD6]/20 cursor-pointer"
+                                        title="Klik untuk menyalin alamat remote Winbox/WebFig/SSH"
+                                    >
+                                        <span>{{ hub?.public_host }}:{{ pf.public_port }}</span>
+                                        <Check v-if="copiedKey === `allpf-${pf.id}`" class="w-3.5 h-3.5 text-emerald-500" />
+                                        <Copy v-else class="w-3.5 h-3.5 opacity-75" />
+                                    </button>
+                                </td>
+                                <td class="px-4 py-3 font-mono text-slate-700 dark:text-slate-300">
+                                    {{ pf.target_ip }}:{{ pf.target_port }}
+                                </td>
+                                <td class="px-4 py-3">
+                                    <button
+                                        type="button"
+                                        @click="togglePortForward(pf)"
+                                        :class="[
+                                            'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold cursor-pointer transition-colors',
+                                            pf.is_active
+                                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                                                : 'bg-slate-200 dark:bg-slate-800 text-slate-500 hover:bg-slate-300 dark:hover:bg-slate-700',
+                                        ]"
+                                        title="Klik untuk aktifkan / jeda DST-NAT di CHR"
+                                    >
+                                        <Power class="w-3 h-3" />
+                                        <span>{{ pf.is_active ? 'Aktif' : 'Nonaktif' }}</span>
+                                    </button>
+                                </td>
+                                <td class="px-4 py-3 text-right">
+                                    <button
+                                        type="button"
+                                        @click="deletePortForward(pf)"
+                                        class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                                        title="Hapus rule DST-NAT dari CHR"
+                                    >
+                                        <Trash2 class="w-3.5 h-3.5" />
+                                    </button>
+                                </td>
+                            </tr>
+                            <tr v-if="!portForwards.length">
+                                <td colspan="6" class="px-4 py-10 text-center text-slate-400">
+                                    Belum ada rule Remote Port DST-NAT (Winbox / WebFig / SSH / Custom). Klik "Tambah Port DST-NAT" untuk membuat forwarding baru di CHR.
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
+
+        <!-- Modal: Buat Akun VPN Remote Mandiri -->
+        <AppModal
+            :show="showRemoteModal"
+            title="Buat Akun VPN Remote Mandiri"
+            subtitle="Akun VPN khusus remote Winbox, WebFig, SSH, atau perangkat di luar sistem RADIUS (otomatis dibuat di CHR)."
+            max-width="xl"
+            @close="showRemoteModal = false"
+        >
+            <form id="remote-peer-form" @submit.prevent="submitRemotePeer" class="space-y-4">
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-3.5">
+                    <div class="sm:col-span-6">
+                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Nama Perangkat / Lokasi *</label>
+                        <input v-model="remoteForm.name" type="text" required :class="inputClass" placeholder="Contoh: OLT-Timur atau MikroTik-Rumah" />
+                        <p v-if="remoteForm.errors.name" class="text-[11px] text-rose-500 mt-1">{{ remoteForm.errors.name }}</p>
+                    </div>
+                    <div class="sm:col-span-6">
+                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Protokol VPN *</label>
+                        <AppSelect v-model="remoteForm.protocol" :options="peerProtocolOptions" />
+                    </div>
+
+                    <div class="sm:col-span-4">
+                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">IP VPN Statis *</label>
+                        <input v-model="remoteForm.vpn_ip" type="text" required :class="[inputClass, 'font-mono']" />
+                        <p v-if="remoteForm.errors.vpn_ip" class="text-[11px] text-rose-500 mt-1">{{ remoteForm.errors.vpn_ip }}</p>
+                    </div>
+
+                    <template v-if="remoteForm.protocol !== 'wireguard'">
+                        <div class="sm:col-span-4">
+                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Username PPP <span class="font-normal text-slate-400">(Auto)</span></label>
+                            <input v-model="remoteForm.ppp_username" type="text" :class="[inputClass, 'font-mono']" placeholder="Otomatis" />
+                        </div>
+                        <div class="sm:col-span-4">
+                            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Password PPP <span class="font-normal text-slate-400">(Auto)</span></label>
+                            <input v-model="remoteForm.ppp_password" type="text" :class="[inputClass, 'font-mono']" placeholder="Otomatis acak" />
+                        </div>
+                    </template>
+                    <div v-else class="sm:col-span-8 flex items-end pb-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        Pasangan kunci WireGuard (Private/Public Key) akan dibuat otomatis oleh panel.
+                    </div>
+
+                    <div class="sm:col-span-12">
+                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Catatan <span class="font-normal text-slate-400">(Opsional)</span></label>
+                        <input v-model="remoteForm.notes" type="text" :class="inputClass" placeholder="Catatan lokasi / pemilik router" />
+                    </div>
+                </div>
+
+                <!-- Preset DST-NAT checkboxes -->
+                <div class="rounded-xl border border-[#562FD6]/25 bg-[#562FD6]/[0.04] dark:bg-[#562FD6]/10 p-4 space-y-3">
+                    <div class="text-xs font-bold text-slate-800 dark:text-slate-100">
+                        Sekalian Buat Port Remote (DST-NAT otomatis di CHR):
+                    </div>
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <label class="flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-[#0e1427] border border-slate-200 dark:border-slate-800 text-xs font-semibold cursor-pointer">
+                            <input v-model="remoteForm.preset_winbox" type="checkbox" class="w-4 h-4 rounded text-[#562FD6]" />
+                            <span>Winbox (8291)</span>
+                        </label>
+                        <label class="flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-[#0e1427] border border-slate-200 dark:border-slate-800 text-xs font-semibold cursor-pointer">
+                            <input v-model="remoteForm.preset_webfig" type="checkbox" class="w-4 h-4 rounded text-[#562FD6]" />
+                            <span>WebFig (80)</span>
+                        </label>
+                        <label class="flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-[#0e1427] border border-slate-200 dark:border-slate-800 text-xs font-semibold cursor-pointer">
+                            <input v-model="remoteForm.preset_api" type="checkbox" class="w-4 h-4 rounded text-[#562FD6]" />
+                            <span>API (8728)</span>
+                        </label>
+                        <label class="flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-[#0e1427] border border-slate-200 dark:border-slate-800 text-xs font-semibold cursor-pointer">
+                            <input v-model="remoteForm.preset_ssh" type="checkbox" class="w-4 h-4 rounded text-[#562FD6]" />
+                            <span>SSH (22)</span>
+                        </label>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                        <div>
+                            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Port Custom Label (Opsional)</label>
+                            <input v-model="remoteForm.custom_label" type="text" :class="inputClass" placeholder="Misal: OLT Web" />
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Port Target Custom</label>
+                            <input v-model="remoteForm.custom_target_port" type="number" min="1" max="65535" :class="[inputClass, 'font-mono']" placeholder="8080" />
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-semibold text-slate-500 mb-1">Port Publik CHR (Auto)</label>
+                            <input v-model="remoteForm.custom_public_port" type="number" min="1024" max="65535" :class="[inputClass, 'font-mono']" :placeholder="String(nextPorts.custom)" />
+                        </div>
+                    </div>
+                </div>
+
+                <label class="flex items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input v-model="remoteForm.sync_chr" type="checkbox" class="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#562FD6]" />
+                    <span>Langsung push akun VPN &amp; rule DST-NAT ini ke MikroTik CHR via API</span>
+                </label>
+            </form>
+
+            <template #footer>
+                <button type="button" @click="showRemoteModal = false" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
+                    Batal
+                </button>
+                <button type="submit" form="remote-peer-form" :disabled="remoteForm.processing" class="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#562FD6] to-[#14C3D6] hover:brightness-105 cursor-pointer disabled:opacity-60">
+                    <Loader2 v-if="remoteForm.processing" class="w-4 h-4 animate-spin" />
+                    <Plus v-else class="w-4 h-4" />
+                    <span>Simpan &amp; Buat Akun</span>
+                </button>
+            </template>
+        </AppModal>
+
+        <!-- Modal: Tambah Rule Port Forwarding / DST-NAT CHR -->
+        <AppModal
+            :show="showPortModal"
+            title="Tambah Port Forwarding / DST-NAT (CHR)"
+            subtitle="Buka akses remote Winbox, WebFig, API, SSH, atau port custom melalui IP Publik MikroTik CHR."
+            max-width="lg"
+            @close="showPortModal = false"
+        >
+            <form id="pf-form" @submit.prevent="submitPortForward" class="space-y-4">
+                <!-- Quick Preset Buttons -->
+                <div>
+                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Preset Cepat</label>
+                    <div class="flex flex-wrap gap-1.5">
+                        <button
+                            v-for="pr in pfPresets"
+                            :key="pr.value"
+                            type="button"
+                            @click="selectPfPreset(pr.value)"
+                            :class="[
+                                'px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer',
+                                portForm.service_preset === pr.value
+                                    ? 'bg-[#562FD6] text-white border-[#562FD6] shadow-xs'
+                                    : 'bg-white dark:bg-[#0e1427] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-[#562FD6]/50',
+                            ]"
+                        >
+                            {{ pr.label }} <span v-if="pr.value !== 'custom'" class="opacity-75 font-mono">({{ pr.targetPort }})</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-3.5">
+                    <div class="sm:col-span-12">
+                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Router / Peer VPN Tujuan *</label>
+                        <AppSelect
+                            v-model="portForm.vpn_peer_id"
+                            :options="allPeerOptions"
+                            @update:model-value="onPortPeerChange"
+                        />
+                    </div>
+
+                    <div class="sm:col-span-6">
+                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Nama / Label Layanan *</label>
+                        <input v-model="portForm.label" type="text" required :class="inputClass" placeholder="Winbox / WebFig / OLT" />
+                    </div>
+                    <div class="sm:col-span-6">
+                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Protokol *</label>
+                        <AppSelect v-model="portForm.protocol" :options="pfProtocolOptions" />
+                    </div>
+
+                    <div class="sm:col-span-4">
+                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Port Publik CHR *</label>
+                        <input v-model.number="portForm.public_port" type="number" min="1024" max="65535" required :class="[inputClass, 'font-mono']" />
+                        <p v-if="portForm.errors.public_port" class="text-[11px] text-rose-500 mt-1">{{ portForm.errors.public_port }}</p>
+                    </div>
+                    <div class="sm:col-span-4">
+                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">IP Target *</label>
+                        <input v-model="portForm.target_ip" type="text" required :class="[inputClass, 'font-mono']" placeholder="10.99.0.10" />
+                    </div>
+                    <div class="sm:col-span-4">
+                        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Port Target *</label>
+                        <input v-model.number="portForm.target_port" type="number" min="1" max="65535" required :class="[inputClass, 'font-mono']" />
+                    </div>
+                </div>
+
+                <div class="rounded-xl bg-slate-50 dark:bg-[#0e1427] border border-slate-200/80 dark:border-slate-800 px-3.5 py-2.5 text-xs font-mono text-slate-600 dark:text-slate-300">
+                    Akses Remote: <strong class="text-[#562FD6] dark:text-[#A78BFA]">{{ hub?.public_host || 'CHR' }}:{{ portForm.public_port }}</strong> → {{ portForm.target_ip || '10.99.0.x' }}:{{ portForm.target_port }} ({{ portForm.protocol.toUpperCase() }})
+                </div>
+            </form>
+
+            <template #footer>
+                <button type="button" @click="showPortModal = false" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
+                    Batal
+                </button>
+                <button type="submit" form="pf-form" :disabled="portForm.processing" class="inline-flex items-center gap-2 px-5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#562FD6] to-[#14C3D6] hover:brightness-105 cursor-pointer disabled:opacity-60">
+                    <Loader2 v-if="portForm.processing" class="w-4 h-4 animate-spin" />
+                    <Plus v-else class="w-4 h-4" />
+                    <span>Buat Rule DST-NAT</span>
+                </button>
+            </template>
+        </AppModal>
 
         <!-- Modal: Tambah Router Cabang -->
         <AppModal

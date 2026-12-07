@@ -8,6 +8,7 @@ use App\Models\Router;
 use App\Models\ServicePackage;
 use App\Models\VpnHub;
 use App\Models\VpnPeer;
+use App\Models\VpnPortForward;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Str;
@@ -107,25 +108,50 @@ class VpnHubService
     }
 
     /**
-     * Allocate the next free public DST-NAT TCP port on CHR for forwarding RouterOS API to a branch peer.
+     * Allocate the next free public DST-NAT port on CHR, avoiding collisions across both
+     * `vpn_port_forwards` and legacy `vpn_peers.nat_api_port`.
      */
-    public function nextAvailableNatApiPort(VpnHub $hub, int $startPort = 18701): int
+    public function nextAvailablePublicPort(VpnHub $hub, string $preset = 'custom', string $protocol = 'tcp'): int
     {
-        $used = array_flip(
-            $hub->peers()
+        $startPort = match ($preset) {
+            'winbox' => 18291,
+            'webfig' => 18080,
+            'api' => 18701,
+            'ssh' => 18022,
+            default => 18500,
+        };
+
+        $usedPf = $hub->portForwards()
+            ->where('protocol', $protocol)
+            ->pluck('public_port')
+            ->map(static fn ($p) => (int) $p)
+            ->all();
+
+        $usedApi = $protocol === 'tcp'
+            ? $hub->peers()
                 ->whereNotNull('nat_api_port')
                 ->pluck('nat_api_port')
                 ->map(static fn ($p) => (int) $p)
                 ->all()
-        );
+            : [];
 
-        for ($port = max(1024, $startPort); $port <= 65000; $port++) {
+        $used = array_flip(array_merge($usedPf, $usedApi));
+
+        for ($port = $startPort; $port <= 65000; $port++) {
             if (! isset($used[$port])) {
                 return $port;
             }
         }
 
-        throw new RuntimeException('Tidak ada port DST-NAT kosong tersisa di rentang 18701–65000.');
+        throw new RuntimeException('Tidak ada port DST-NAT kosong tersisa di CHR.');
+    }
+
+    /**
+     * Allocate the next free public DST-NAT TCP port on CHR for forwarding RouterOS API to a branch peer.
+     */
+    public function nextAvailableNatApiPort(VpnHub $hub, int $startPort = 18701): int
+    {
+        return $this->nextAvailablePublicPort($hub, 'api', 'tcp');
     }
 
     /**
@@ -423,13 +449,131 @@ class VpnHubService
             }
         }
 
-        // Remove DST-NAT API rule on CHR for this branch peer
+        // Remove DST-NAT API rule & any custom port forwards on CHR for this branch peer
         $this->removeChrDstNatApi($client, $peer);
+        foreach ($peer->portForwards()->get() as $pf) {
+            try {
+                $this->removeChrPortForwardRule($client, $pf);
+            } catch (Throwable) {
+            }
+        }
+    }
+
+    /**
+     * Enable or disable a VPN peer directly on CHR (without deleting it).
+     */
+    public function togglePeerOnChr(VpnHub $hub, VpnPeer $peer, bool $active): void
+    {
+        $client = $this->chrMikrotikService($hub)->client();
+        $disabledVal = $active ? 'no' : 'yes';
+
+        if ($peer->protocol === 'wireguard') {
+            $peers = $client->query(new Query('/interface/wireguard/peers/print'))->read();
+            if (is_array($peers)) {
+                foreach ($peers as $row) {
+                    if (! is_array($row) || empty($row['.id'])) {
+                        continue;
+                    }
+                    $sameKey = ! empty($peer->wg_public_key) && trim((string) ($row['public-key'] ?? '')) === trim((string) $peer->wg_public_key);
+                    $sameAllowed = trim((string) ($row['allowed-address'] ?? '')) === "{$peer->vpn_ip}/32";
+                    if ($sameKey || $sameAllowed) {
+                        $client->query(
+                            (new Query('/interface/wireguard/peers/set'))
+                                ->equal('.id', $row['.id'])
+                                ->equal('disabled', $disabledVal)
+                        )->read();
+                    }
+                }
+            }
+        } else {
+            $secrets = $client->query(
+                (new Query('/ppp/secret/print'))->where('name', (string) $peer->ppp_username)
+            )->read();
+            if (is_array($secrets)) {
+                foreach ($secrets as $row) {
+                    if (is_array($row) && ! empty($row['.id'])) {
+                        $client->query(
+                            (new Query('/ppp/secret/set'))
+                                ->equal('.id', $row['.id'])
+                                ->equal('disabled', $disabledVal)
+                        )->read();
+                    }
+                }
+            }
+        }
+
+        $peer->update(['is_active' => $active]);
+    }
+
+    /**
+     * Create or update a DST-NAT port forwarding rule on CHR (Winbox, WebFig, API, SSH, Custom).
+     */
+    public function syncPortForwardToChr(VpnHub $hub, VpnPortForward $pf): void
+    {
+        $client = $this->chrMikrotikService($hub)->client();
+        $comment = $this->portForwardComment($pf);
+
+        $allNat = $client->query(new Query('/ip/firewall/nat/print'))->read();
+        $matchId = null;
+        if (is_array($allNat)) {
+            foreach ($allNat as $row) {
+                if (! is_array($row) || empty($row['.id']) || ($row['chain'] ?? '') !== 'dstnat') {
+                    continue;
+                }
+                $rowComment = trim((string) ($row['comment'] ?? ''));
+                if ($rowComment === $comment || str_starts_with($rowComment, "RadiusOps-PF-#{$pf->id}-")) {
+                    $matchId = $row['.id'];
+                    break;
+                }
+            }
+        }
+
+        if ($matchId !== null) {
+            $res = $client->query(
+                (new Query('/ip/firewall/nat/set'))
+                    ->equal('.id', $matchId)
+                    ->equal('protocol', $pf->protocol ?: 'tcp')
+                    ->equal('dst-port', (string) $pf->public_port)
+                    ->equal('action', 'dst-nat')
+                    ->equal('to-addresses', trim($pf->target_ip))
+                    ->equal('to-ports', (string) $pf->target_port)
+                    ->equal('comment', $comment)
+                    ->equal('disabled', $pf->is_active ? 'no' : 'yes')
+            )->read();
+        } else {
+            $res = $client->query(
+                (new Query('/ip/firewall/nat/add'))
+                    ->equal('chain', 'dstnat')
+                    ->equal('protocol', $pf->protocol ?: 'tcp')
+                    ->equal('dst-port', (string) $pf->public_port)
+                    ->equal('action', 'dst-nat')
+                    ->equal('to-addresses', trim($pf->target_ip))
+                    ->equal('to-ports', (string) $pf->target_port)
+                    ->equal('comment', $comment)
+                    ->equal('disabled', $pf->is_active ? 'no' : 'yes')
+            )->read();
+        }
+
+        if (is_array($res) && isset($res['after']['message'])) {
+            throw new RuntimeException('CHR DST-NAT error: '.$res['after']['message']);
+        }
+
+        $pf->update(['synced_to_chr' => true]);
+    }
+
+    /**
+     * Remove a DST-NAT port forward rule from CHR.
+     */
+    public function removePortForwardFromChr(VpnHub $hub, VpnPortForward $pf): void
+    {
+        $client = $this->chrMikrotikService($hub)->client();
+        $this->removeChrPortForwardRule($client, $pf);
     }
 
     /**
      * Clean up VPN client interface, IP address, peers, and static route on the branch MikroTik
-     * BEFORE removing the peer/DST-NAT on CHR.
+     * using a 2-second self-cleaning RouterOS scheduler so deleting the route/peer never cuts off
+     * the API connection mid-cleanup (works reliably on both RouterOS v6 & v7).
      *
      * @return array{cleaned: bool, removed_routes: int, removed_vpn: int, error: ?string}
      */
@@ -483,131 +627,75 @@ class VpnHubService
             ];
         }
 
-        $removedRoutes = 0;
-        $removedVpn = 0;
-        $wgIf = trim($hub->wg_interface ?: 'wg-radiusops');
+        $wgIf = addcslashes(trim($hub->wg_interface ?: 'wg-radiusops'), '"\\$');
+        $subnet = addcslashes(trim($hub->subnet ?: '10.99.0.0/24'), '"\\$');
+        $schedName = 'radiusops-vpn-cleanup';
 
-        // 1. Remove VPN static routes first (before dropping interface)
-        try {
-            $routes = $client->query(new Query('/ip/route/print'))->read();
-            if (is_array($routes)) {
-                foreach ($routes as $rt) {
-                    if (! is_array($rt) || empty($rt['.id'])) {
-                        continue;
-                    }
-                    $comment = trim((string) ($rt['comment'] ?? ''));
-                    $dst = trim((string) ($rt['dst-address'] ?? ''));
-                    $gw = trim((string) ($rt['gateway'] ?? ''));
-                    $isRadiusRoute = $comment === 'RadiusOps-VPN-Route'
-                        || ($dst === trim($hub->subnet) && in_array($gw, ['l2tp-radiusops', 'sstp-radiusops', $wgIf], true));
+        // Build local MikroTik cleanup commands executed atomically by RouterOS 2 seconds after API returns
+        $cmds = [
+            ':do { /ip route remove [find comment="RadiusOps-VPN-Route"] } on-error={};',
+        ];
 
-                    if ($isRadiusRoute) {
-                        $client->query((new Query('/ip/route/remove'))->equal('.id', $rt['.id']))->read();
-                        $removedRoutes++;
-                    }
-                }
-            }
-        } catch (Throwable) {
-            // Continue removing VPN interface
+        if ($peer->protocol === 'wireguard') {
+            $cmds[] = ":do { /ip route remove [find dst-address=\"{$subnet}\" gateway=\"{$wgIf}\"] } on-error={};";
+            $cmds[] = ":do { /interface wireguard peers remove [find interface=\"{$wgIf}\"] } on-error={};";
+            $cmds[] = ':do { /interface wireguard peers remove [find comment="RadiusOps CHR Hub"] } on-error={};';
+            $cmds[] = ":do { /ip address remove [find interface=\"{$wgIf}\"] } on-error={};";
+            $cmds[] = ':do { /ip address remove [find comment="RadiusOps VPN IP"] } on-error={};';
+            $cmds[] = ":do { /interface wireguard remove [find name=\"{$wgIf}\"] } on-error={};";
+            $cmds[] = ':do { /interface wireguard remove [find comment="RadiusOps VPN"] } on-error={};';
+        } elseif ($peer->protocol === 'l2tp') {
+            $cmds[] = ":do { /ip route remove [find dst-address=\"{$subnet}\" gateway=\"l2tp-radiusops\"] } on-error={};";
+            $cmds[] = ':do { /interface l2tp-client remove [find name="l2tp-radiusops"] } on-error={};';
+            $cmds[] = ':do { /interface l2tp-client remove [find comment="RadiusOps VPN"] } on-error={};';
+        } else {
+            $cmds[] = ":do { /ip route remove [find dst-address=\"{$subnet}\" gateway=\"sstp-radiusops\"] } on-error={};";
+            $cmds[] = ':do { /interface sstp-client remove [find name="sstp-radiusops"] } on-error={};';
+            $cmds[] = ':do { /interface sstp-client remove [find comment="RadiusOps VPN"] } on-error={};';
         }
 
-        // 2. Remove VPN interface/peer/IP according to protocol (dropping interface may close API socket cleanly)
-        if ($peer->protocol === 'wireguard') {
-            try {
-                $wgPeers = $client->query(new Query('/interface/wireguard/peers/print'))->read();
-                if (is_array($wgPeers)) {
-                    foreach ($wgPeers as $wp) {
-                        if (! is_array($wp) || empty($wp['.id'])) {
-                            continue;
-                        }
-                        if (trim((string) ($wp['interface'] ?? '')) === $wgIf || trim((string) ($wp['comment'] ?? '')) === 'RadiusOps CHR Hub') {
-                            $client->query((new Query('/interface/wireguard/peers/remove'))->equal('.id', $wp['.id']))->read();
-                        }
+        // Self-delete the one-shot scheduler immediately after cleanup completes
+        $cmds[] = ":do { /system scheduler remove [find name=\"{$schedName}\"] } on-error={};";
+        $onEvent = implode(' ', $cmds);
+
+        try {
+            // Remove any leftover scheduler with same name
+            $existing = $client->query(
+                (new Query('/system/scheduler/print'))->where('name', $schedName)
+            )->read();
+            if (is_array($existing)) {
+                foreach ($existing as $row) {
+                    if (is_array($row) && ! empty($row['.id'])) {
+                        $client->query((new Query('/system/scheduler/remove'))->equal('.id', $row['.id']))->read();
                     }
                 }
-            } catch (Throwable) {
             }
 
-            try {
-                $addrs = $client->query(new Query('/ip/address/print'))->read();
-                if (is_array($addrs)) {
-                    foreach ($addrs as $addr) {
-                        if (! is_array($addr) || empty($addr['.id'])) {
-                            continue;
-                        }
-                        if (trim((string) ($addr['interface'] ?? '')) === $wgIf || trim((string) ($addr['comment'] ?? '')) === 'RadiusOps VPN IP') {
-                            $client->query((new Query('/ip/address/remove'))->equal('.id', $addr['.id']))->read();
-                        }
-                    }
-                }
-            } catch (Throwable) {
-            }
+            // Schedule cleanup to fire in 2 seconds locally on MikroTik (API call succeeds cleanly before tunnel drops)
+            $addRes = $client->query(
+                (new Query('/system/scheduler/add'))
+                    ->equal('name', $schedName)
+                    ->equal('interval', '00:00:02')
+                    ->equal('on-event', $onEvent)
+                    ->equal('comment', 'RadiusOps Auto VPN Cleanup')
+            )->read();
 
-            try {
-                $wgs = $client->query(new Query('/interface/wireguard/print'))->read();
-                if (is_array($wgs)) {
-                    foreach ($wgs as $wg) {
-                        if (! is_array($wg) || empty($wg['.id'])) {
-                            continue;
-                        }
-                        if (trim((string) ($wg['name'] ?? '')) === $wgIf || trim((string) ($wg['comment'] ?? '')) === 'RadiusOps VPN') {
-                            $removedVpn++;
-                            try {
-                                $client->query((new Query('/interface/wireguard/remove'))->equal('.id', $wg['.id']))->read();
-                            } catch (Throwable) {
-                                // Expected socket drop when removing active VPN interface
-                            }
-                        }
-                    }
-                }
-            } catch (Throwable) {
+            if (is_array($addRes) && isset($addRes['after']['message'])) {
+                throw new RuntimeException($addRes['after']['message']);
             }
-        } elseif ($peer->protocol === 'l2tp') {
-            try {
-                $l2tps = $client->query(new Query('/interface/l2tp-client/print'))->read();
-                if (is_array($l2tps)) {
-                    foreach ($l2tps as $l) {
-                        if (! is_array($l) || empty($l['.id'])) {
-                            continue;
-                        }
-                        if (trim((string) ($l['name'] ?? '')) === 'l2tp-radiusops' || trim((string) ($l['comment'] ?? '')) === 'RadiusOps VPN') {
-                            $removedVpn++;
-                            try {
-                                $client->query((new Query('/interface/l2tp-client/remove'))->equal('.id', $l['.id']))->read();
-                            } catch (Throwable) {
-                                // Expected socket drop when removing active VPN interface
-                            }
-                        }
-                    }
-                }
-            } catch (Throwable) {
-            }
-        } else {
-            try {
-                $sstps = $client->query(new Query('/interface/sstp-client/print'))->read();
-                if (is_array($sstps)) {
-                    foreach ($sstps as $s) {
-                        if (! is_array($s) || empty($s['.id'])) {
-                            continue;
-                        }
-                        if (trim((string) ($s['name'] ?? '')) === 'sstp-radiusops' || trim((string) ($s['comment'] ?? '')) === 'RadiusOps VPN') {
-                            $removedVpn++;
-                            try {
-                                $client->query((new Query('/interface/sstp-client/remove'))->equal('.id', $s['.id']))->read();
-                            } catch (Throwable) {
-                                // Expected socket drop when removing active VPN interface
-                            }
-                        }
-                    }
-                }
-            } catch (Throwable) {
-            }
+        } catch (Throwable $e) {
+            return [
+                'cleaned' => false,
+                'removed_routes' => 0,
+                'removed_vpn' => 0,
+                'error' => 'Gagal menjadwalkan pembersihan VPN di MikroTik cabang: '.$e->getMessage(),
+            ];
         }
 
         return [
             'cleaned' => true,
-            'removed_routes' => $removedRoutes,
-            'removed_vpn' => $removedVpn,
+            'removed_routes' => 1,
+            'removed_vpn' => 1,
             'error' => null,
         ];
     }
@@ -768,6 +856,19 @@ class VpnHubService
                 "/ip route add dst-address={$subnet} gateway=\"{$ifName}\" comment=\"RadiusOps-VPN-Route\"",
                 '',
             ]);
+        }
+
+        // Standalone VPN Remote account (outside RADIUS): VPN client + remote port info only, no /radius config!
+        if (($peer->purpose ?: 'radius') === 'remote') {
+            $forwards = $peer->portForwards()->where('is_active', true)->get();
+            if ($forwards->isNotEmpty()) {
+                $lines[] = '# Remote Access Endpoints (via DST-NAT CHR):';
+                foreach ($forwards as $pf) {
+                    $lines[] = "#   - {$pf->label} ({$pf->protocol}) : {$pubHost}:{$pf->public_port} -> {$pf->target_ip}:{$pf->target_port}";
+                }
+            }
+
+            return implode("\n", $lines);
         }
 
         // Common RADIUS section with src-address set to static VPN IP.
@@ -1236,6 +1337,34 @@ class VpnHubService
                 && str_starts_with($rowComment, 'RadiusOps-NAT-API-');
 
             if ($matchesComment || $matchesPeerIp) {
+                $client->query(
+                    (new Query('/ip/firewall/nat/remove'))->equal('.id', $row['.id'])
+                )->read();
+            }
+        }
+    }
+
+    private function portForwardComment(VpnPortForward $pf): string
+    {
+        $slug = Str::slug($pf->label ?: $pf->service_preset ?: 'port', '-');
+
+        return "RadiusOps-PF-#{$pf->id}-{$slug}";
+    }
+
+    private function removeChrPortForwardRule(\RouterOS\Client $client, VpnPortForward $pf): void
+    {
+        $prefix = "RadiusOps-PF-#{$pf->id}-";
+        $allNat = $client->query(new Query('/ip/firewall/nat/print'))->read();
+        if (! is_array($allNat)) {
+            return;
+        }
+
+        foreach ($allNat as $row) {
+            if (! is_array($row) || empty($row['.id']) || ($row['chain'] ?? '') !== 'dstnat') {
+                continue;
+            }
+            $rowComment = trim((string) ($row['comment'] ?? ''));
+            if (str_starts_with($rowComment, $prefix)) {
                 $client->query(
                     (new Query('/ip/firewall/nat/remove'))->equal('.id', $row['.id'])
                 )->read();

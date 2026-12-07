@@ -179,6 +179,10 @@ class BackupRestoreService
             })->all()
             : [];
 
+        $vpnPortForwards = Schema::hasTable('vpn_port_forwards')
+            ? $this->dumpTable('vpn_port_forwards')
+            : [];
+
         $panelData = [
             'app_settings' => $this->dumpTable('app_settings'),
             'routers' => $routers,
@@ -189,6 +193,7 @@ class BackupRestoreService
             'hotspot_logos' => $this->dumpTable('hotspot_logos'),
             'vpn_hubs' => $vpnHubs,
             'vpn_peers' => $vpnPeers,
+            'vpn_port_forwards' => $vpnPortForwards,
         ];
 
         if ($includeUsers) {
@@ -449,6 +454,10 @@ class BackupRestoreService
                         $peerRows[] = $row;
                     }
                     $restoredPanelCounts['vpn_peers'] = $this->replaceTable('vpn_peers', $peerRows);
+                }
+
+                if (Schema::hasTable('vpn_port_forwards') && array_key_exists('vpn_port_forwards', $panel)) {
+                    $restoredPanelCounts['vpn_port_forwards'] = $this->replaceTable('vpn_port_forwards', $panel['vpn_port_forwards'] ?? []);
                 }
 
                 // Optional: Admin/Operator Users

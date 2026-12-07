@@ -131,6 +131,14 @@ EOF
     visudo -cf /etc/sudoers.d/app-radius-vpn >/dev/null 2>&1 || rm -f /etc/sudoers.d/app-radius-vpn
 fi
 
+# Allow php8.3-fpm mount namespace to persist WireGuard/PPP VPN configs under /etc when triggered from panel
+mkdir -p /etc/systemd/system/php8.3-fpm.service.d
+cat > /etc/systemd/system/php8.3-fpm.service.d/radiusops-vpn.conf <<'EOF'
+[Service]
+ReadWritePaths=/etc/wireguard /etc/ppp /etc/systemd/system
+EOF
+systemctl daemon-reload >/dev/null 2>&1 || true
+
 # Mark success BEFORE restarting php8.3-fpm so polling browser receives clean completion
 log "==> Update selesai! (${OLD_COMMIT} -> ${NEW_COMMIT})"
 write_status "success" "Update selesai (${OLD_COMMIT} -> ${NEW_COMMIT})"

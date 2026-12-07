@@ -11,6 +11,8 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH
 export DEBIAN_FRONTEND=noninteractive
 
 ACTION="${1:-}"
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VPN_STATE_DIR="${APP_DIR}/storage/app/vpn"
 WG_IFACE_DEFAULT="wg-radiusops"
 
 json_escape() {
@@ -20,7 +22,9 @@ json_escape() {
 stop_all_tunnels() {
     local wg_iface="${1:-$WG_IFACE_DEFAULT}"
     systemctl disable --now "wg-quick@${wg_iface}" >/dev/null 2>&1 || true
+    wg-quick down "${VPN_STATE_DIR}/${wg_iface}.conf" >/dev/null 2>&1 || true
     wg-quick down "$wg_iface" >/dev/null 2>&1 || true
+    ip link del dev "$wg_iface" >/dev/null 2>&1 || true
     systemctl disable --now radiusops-vpn-sstp.service >/dev/null 2>&1 || true
     if [[ -p /var/run/xl2tpd/l2tp-control ]]; then
         echo "d radiusops-vpn" > /var/run/xl2tpd/l2tp-control 2>/dev/null || true
@@ -152,10 +156,12 @@ PYEOF
             ip link del dev "$test_if" 2>/dev/null || true
         fi
 
-        mkdir -p /etc/wireguard
-        chmod 700 /etc/wireguard
+        # Store config inside writable app storage first (works even when php-fpm ProtectSystem=full mounts /etc read-only)
+        mkdir -p "${VPN_STATE_DIR}"
+        chmod 700 "${VPN_STATE_DIR}"
+        local local_conf="${VPN_STATE_DIR}/${iface}.conf"
 
-        cat > "/etc/wireguard/${iface}.conf" <<EOF
+        cat > "${local_conf}" <<EOF
 [Interface]
 PrivateKey = ${VPN_SERVER_WG_PRIVATE_KEY}
 Address = ${VPN_SERVER_VPN_IP}/${VPN_CIDR_PREFIX:-24}
@@ -166,16 +172,20 @@ Endpoint = ${VPN_PUBLIC_HOST}:${VPN_WG_PORT:-51820}
 AllowedIPs = ${VPN_SUBNET}
 PersistentKeepalive = 25
 EOF
-        chmod 600 "/etc/wireguard/${iface}.conf"
+        chmod 600 "${local_conf}"
+
+        # Best-effort copy to /etc/wireguard for reboot persistence when /etc is writable
+        if mkdir -p /etc/wireguard 2>/dev/null && cp -f "${local_conf}" "/etc/wireguard/${iface}.conf" 2>/dev/null; then
+            chmod 700 /etc/wireguard 2>/dev/null || true
+            chmod 600 "/etc/wireguard/${iface}.conf" 2>/dev/null || true
+            systemctl enable "wg-quick@${iface}" >/dev/null 2>&1 || true
+        fi
 
         local start_err=""
-        if ! start_err="$(systemctl enable --now "wg-quick@${iface}" 2>&1)"; then
-            local jlog
-            jlog="$(journalctl -u "wg-quick@${iface}" -n 10 --no-pager 2>/dev/null || true)"
-            python3 - "$start_err" "$jlog" <<'PYEOF'
+        if ! start_err="$(wg-quick up "${local_conf}" 2>&1)"; then
+            python3 - "$start_err" <<'PYEOF'
 import json, sys
-detail = (sys.argv[1] + " " + sys.argv[2]).strip()
-print(json.dumps({"ok": False, "message": "wg-quick gagal dijalankan: " + detail[-400:]}))
+print(json.dumps({"ok": False, "message": "wg-quick gagal dijalankan: " + sys.argv[1].strip()[-400:]}))
 PYEOF
             exit 1
         fi

@@ -504,6 +504,14 @@ EOF
 chmod 440 /etc/sudoers.d/app-radius-vpn
 visudo -cf /etc/sudoers.d/app-radius-vpn >/dev/null
 
+# Allow php8.3-fpm mount namespace to write WireGuard/PPP VPN configs when managed from panel
+mkdir -p /etc/systemd/system/php8.3-fpm.service.d
+cat > /etc/systemd/system/php8.3-fpm.service.d/radiusops-vpn.conf <<'EOF'
+[Service]
+ReadWritePaths=/etc/wireguard /etc/ppp /etc/systemd/system
+EOF
+systemctl daemon-reload >/dev/null 2>&1 || true
+
 log_ok "FreeRADIUS 3 aktif, terhubung ke MariaDB & auto-reload NAS siap."
 
 # ==============================================================================

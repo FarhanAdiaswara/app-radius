@@ -208,7 +208,12 @@ class NasController extends Controller
     {
         $name = $router->name;
         $host = $router->host;
-        $radiusServerIp = trim((string) ($router->radius_server_ip ?: AppSetting::getValue('radius_server_ip', '')));
+        $appHost = (string) parse_url((string) config('app.url'), PHP_URL_HOST);
+        $candidateRadiusIps = array_values(array_unique(array_filter([
+            trim((string) ($router->radius_server_ip ?? '')),
+            trim((string) AppSetting::getValue('radius_server_ip', '')),
+            filter_var($appHost, FILTER_VALIDATE_IP) ? $appHost : '',
+        ])));
 
         $notes = [];
         $warnings = [];
@@ -224,7 +229,10 @@ class NasController extends Controller
 
         // 2. Revert MikroTik RADIUS config (remove /radius client, disable incoming, set Hotspot & PPP AAA use-radius=no)
         try {
-            $resetRes = MikrotikService::fromRouter($router, maxTimeout: 4)->removeRadiusConfig($radiusServerIp);
+            $resetRes = MikrotikService::fromRouter($router, maxTimeout: 5)->removeRadiusConfig(
+                radiusServerIps: $candidateRadiusIps,
+                radiusSecret: $router->radius_secret,
+            );
             $notes[] = sprintf(
                 'RADIUS di MikroTik dikembalikan ke awal (%d client dihapus, Incoming nonaktif, Hotspot %d profil & PPP AAA use-radius=no)',
                 $resetRes['removed_radius'],

@@ -83,7 +83,7 @@ const copyText = async (text, key) => {
     }
 };
 
-const checkUpdates = async () => {
+const checkUpdates = async ({ silent = false } = {}) => {
     if (checking.value) return;
     checking.value = true;
     try {
@@ -101,15 +101,19 @@ const checkUpdates = async () => {
             throw new Error(data.message || 'Gagal memeriksa pembaruan.');
         }
         checkData.value = data.result;
-        if (data.result?.error) {
-            toast.warning(data.result.error);
-        } else if (data.result?.has_update) {
-            toast.info(`Tersedia ${data.result.behind_count} pembaruan baru di GitHub.`);
-        } else {
-            toast.success('Aplikasi sudah berada di versi terbaru!');
+        if (!silent) {
+            if (data.result?.error) {
+                toast.warning(data.result.error);
+            } else if (data.result?.has_update) {
+                toast.info(`Tersedia ${data.result.behind_count} pembaruan baru di GitHub.`);
+            } else {
+                toast.success('Aplikasi sudah berada di versi terbaru!');
+            }
         }
     } catch (err) {
-        toast.error(err.message || 'Gagal menghubungi GitHub.');
+        if (!silent) {
+            toast.error(err.message || 'Gagal menghubungi GitHub.');
+        }
     } finally {
         checking.value = false;
     }
@@ -248,6 +252,8 @@ const parseSegments = (text) => {
 onMounted(() => {
     if (isUpdating.value) {
         startPolling();
+    } else if (!checkData.value) {
+        checkUpdates({ silent: true });
     }
 });
 
@@ -320,7 +326,7 @@ onBeforeUnmount(() => {
                         <button
                             type="button"
                             :disabled="checking || isUpdating"
-                            @click="checkUpdates"
+                            @click="checkUpdates()"
                             class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0e1427] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
                         >
                             <Loader2 v-if="checking" class="w-4 h-4 animate-spin" />
@@ -329,6 +335,7 @@ onBeforeUnmount(() => {
                         </button>
 
                         <button
+                            v-if="hasUpdate || isUpdating"
                             type="button"
                             :disabled="triggering || isUpdating"
                             @click="applyUpdate"

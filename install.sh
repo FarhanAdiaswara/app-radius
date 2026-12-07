@@ -321,6 +321,14 @@ for svc in apache2 nginx; do
     fi
 done
 
+# Allow up to 64MB backup file uploads in PHP-FPM
+cat > /etc/php/8.3/fpm/conf.d/99-app-radius.ini <<'EOF'
+upload_max_filesize = 64M
+post_max_size = 64M
+memory_limit = 256M
+max_execution_time = 120
+EOF
+
 systemctl enable --now mariadb
 systemctl enable --now php8.3-fpm
 
@@ -617,7 +625,7 @@ ${CADDY_SITE_ADDR} {
     header -Server
 
     request_body {
-        max_size 16MB
+        max_size 64MB
     }
 
     # Block hidden files (.env, .git, etc.) except .well-known

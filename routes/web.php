@@ -3,6 +3,7 @@
 use App\Http\Controllers\Auth\CustomLoginController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\ProfileAccountController;
+use App\Http\Controllers\Radius\BackupController;
 use App\Http\Controllers\Radius\LogoController;
 use App\Http\Controllers\Radius\NasController;
 use App\Http\Controllers\Radius\PppoeUserController;
@@ -114,6 +115,18 @@ Route::middleware('auth')->group(function () {
 
         // Standalone QR Code Login & Wi-Fi Generator
         Route::get('/qr', [QrController::class, 'index'])->name('qr');
+
+        // Portable Backup & Restore (VM Migration: Panel DB + FreeRADIUS DB + Logo Files)
+        Route::get('/backup', [BackupController::class, 'index'])->name('backup');
+        Route::post('/backup/download', [BackupController::class, 'download'])
+            ->middleware('throttle:10,1')
+            ->name('backup.download');
+        Route::post('/backup/inspect', [BackupController::class, 'inspect'])
+            ->middleware('throttle:15,1')
+            ->name('backup.inspect');
+        Route::post('/backup/restore', [BackupController::class, 'restore'])
+            ->middleware('throttle:5,1')
+            ->name('backup.restore');
     });
 
     // MikroTik NAS / Router Management

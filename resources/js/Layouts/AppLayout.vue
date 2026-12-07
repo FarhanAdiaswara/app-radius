@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { Link, router, usePage } from '@inertiajs/vue3';
 import {
     Activity,
+    Archive,
     FileCode2,
     Image,
     Layers,
@@ -91,6 +92,7 @@ const navGroups = [
             { label: 'Template Editor', href: '/radius/templates', icon: FileCode2 },
             { label: 'Upload Logo', href: '/radius/logos', icon: Image },
             { label: 'QR Code Login', href: '/radius/qr', icon: QrCode },
+            { label: 'Backup & Restore', href: '/radius/backup', icon: Archive },
         ],
     },
 ];

@@ -161,7 +161,7 @@ const submitForm = () => {
 const deleteRouter = async (r) => {
     const ok = await confirmDialog({
         title: 'Hapus Router & NAS?',
-        message: 'Konfigurasi Router MikroTik, entry NAS di FreeRADIUS, serta profil buatan sistem (rad-hs-* / rad-pppoe-*) di router ini akan dihapus otomatis.',
+        message: 'Router & NAS di FreeRADIUS akan dihapus, profil sistem (rad-hs-* / rad-pppoe-*) dibersihkan, serta pengaturan RADIUS di MikroTik (/radius client, Incoming, Hotspot & PPP AAA use-radius) dikembalikan ke pengaturan awal.',
         detail: `${r.name} (${r.host}:${r.port})`,
         confirmText: 'Ya, Hapus',
         variant: 'danger',

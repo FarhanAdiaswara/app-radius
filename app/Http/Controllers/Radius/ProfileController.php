@@ -4,10 +4,13 @@ namespace App\Http\Controllers\Radius;
 
 use App\Http\Controllers\Controller;
 use App\Models\AppSetting;
+use App\Models\PppoeUser;
 use App\Models\Radius\Radgroupcheck;
 use App\Models\Radius\Radgroupreply;
+use App\Models\Radius\Radusergroup;
 use App\Models\Router;
 use App\Models\ServicePackage;
+use App\Models\Voucher;
 use App\Services\MikrotikProfileSyncService;
 use App\Services\MikrotikService;
 use App\Services\RadiusStatusService;
@@ -30,44 +33,68 @@ class ProfileController extends Controller
             ->orderByDesc('id')
             ->get();
 
-        // Check FreeRADIUS database status & existing synced group names
+        // Check FreeRADIUS database status, existing synced group names & usage counts (no N+1)
         $radiusConnected = true;
         $radiusError = null;
         $syncedGroups = [];
+        $radUsergroupCounts = [];
 
         try {
             $replyGroups = Radgroupreply::query()->distinct()->pluck('groupname')->all();
             $checkGroups = Radgroupcheck::query()->distinct()->pluck('groupname')->all();
             $syncedGroups = array_values(array_unique(array_merge($replyGroups, $checkGroups)));
+            $radUsergroupCounts = Radusergroup::query()
+                ->selectRaw('groupname, COUNT(DISTINCT username) as cnt')
+                ->groupBy('groupname')
+                ->pluck('cnt', 'groupname')
+                ->all();
         } catch (Throwable $e) {
             $radiusConnected = false;
             $radiusError = $e->getMessage();
         }
 
+        $voucherCounts = Voucher::query()
+            ->selectRaw('profile, COUNT(*) as cnt')
+            ->groupBy('profile')
+            ->pluck('cnt', 'profile')
+            ->all();
+
+        $pppoeCounts = PppoeUser::query()
+            ->selectRaw('profile, COUNT(*) as cnt')
+            ->groupBy('profile')
+            ->pluck('cnt', 'profile')
+            ->all();
+
         // Cached MikroTik catalog (60s TTL, auto-invalidated on router/profile changes)
         $catalog = $this->profileSync->getCatalog($request->boolean('refresh_mikrotik'));
 
         return Inertia::render('Radius/Profiles', [
-            'profiles' => $profiles->map(fn (ServicePackage $p) => [
-                'id' => $p->id,
-                'name' => $p->name,
-                'code' => $p->code,
-                'service_type' => $p->service_type ?: 'hotspot',
-                'mikrotik_group' => $p->mikrotik_group,
-                'local_address' => $p->local_address,
-                'remote_pool' => $p->remote_pool,
-                'rate_limit' => $p->rate_limit,
-                'validity' => $p->validity,
-                'expire_mode' => in_array($p->expire_mode, ['unlimited', 'none'], true) ? 'unlimited' : 'rem',
-                'shared_users' => (int) ($p->shared_users ?: 1),
-                'add_mac_cookie' => (bool) $p->add_mac_cookie,
-                'mac_cookie_timeout' => $p->mac_cookie_timeout,
-                'price' => (float) $p->price,
-                'selling_price' => (float) $p->selling_price,
-                'description' => $p->description,
-                'is_active' => (bool) $p->is_active,
-                'synced_to_radius' => in_array($p->name, $syncedGroups, true),
-            ])->values(),
+            'profiles' => $profiles->map(function (ServicePackage $p) use ($syncedGroups, $voucherCounts, $pppoeCounts, $radUsergroupCounts) {
+                $localCount = (int) ($voucherCounts[$p->name] ?? 0) + (int) ($pppoeCounts[$p->name] ?? 0);
+                $radCount = (int) ($radUsergroupCounts[$p->name] ?? 0);
+
+                return [
+                    'id' => $p->id,
+                    'name' => $p->name,
+                    'code' => $p->code,
+                    'service_type' => $p->service_type ?: 'hotspot',
+                    'mikrotik_group' => $p->mikrotik_group,
+                    'local_address' => $p->local_address,
+                    'remote_pool' => $p->remote_pool,
+                    'rate_limit' => $p->rate_limit,
+                    'validity' => $p->validity,
+                    'expire_mode' => in_array($p->expire_mode, ['unlimited', 'none'], true) ? 'unlimited' : 'rem',
+                    'shared_users' => (int) ($p->shared_users ?: 1),
+                    'add_mac_cookie' => (bool) $p->add_mac_cookie,
+                    'mac_cookie_timeout' => $p->mac_cookie_timeout,
+                    'price' => (float) $p->price,
+                    'selling_price' => (float) $p->selling_price,
+                    'description' => $p->description,
+                    'is_active' => (bool) $p->is_active,
+                    'synced_to_radius' => in_array($p->name, $syncedGroups, true),
+                    'users_count' => max($localCount, $radCount),
+                ];
+            })->values(),
             'mikrotikGroups' => $catalog['hotspot_groups'],
             'mikrotikPppGroups' => $catalog['ppp_groups'],
             'mikrotikIpPools' => $catalog['ip_pools'],
@@ -213,6 +240,40 @@ class ProfileController extends Controller
         $name = $profile->name;
         $type = $profile->service_type ?: 'hotspot';
         $mikrotikGroup = trim((string) ($profile->mikrotik_group ?? ''));
+
+        // Prevent deletion if profile is still used by any Hotspot voucher, PPPoE user, or FreeRADIUS radusergroup
+        $voucherCount = Voucher::query()->where('profile', $name)->count();
+        $pppoeCount = PppoeUser::query()->where('profile', $name)->count();
+        $radGroupCount = 0;
+
+        try {
+            $radGroupCount = Radusergroup::query()
+                ->where('groupname', $name)
+                ->distinct('username')
+                ->count('username');
+        } catch (Throwable) {
+            // Non-fatal if RADIUS DB is offline; local counts still enforced
+        }
+
+        if ($voucherCount > 0 || $pppoeCount > 0 || $radGroupCount > 0) {
+            $parts = [];
+            if ($voucherCount > 0) {
+                $parts[] = "{$voucherCount} voucher Hotspot";
+            }
+            if ($pppoeCount > 0) {
+                $parts[] = "{$pppoeCount} user PPPoE";
+            }
+            if ($radGroupCount > 0 && empty($parts)) {
+                $parts[] = "{$radGroupCount} user di FreeRADIUS";
+            } elseif ($radGroupCount > ($voucherCount + $pppoeCount)) {
+                $extra = $radGroupCount - ($voucherCount + $pppoeCount);
+                $parts[] = "{$extra} user lain di FreeRADIUS";
+            }
+
+            return redirect()
+                ->route('radius.profiles', ['type' => $type])
+                ->with('error', "Profil \"{$name}\" tidak dapat dihapus karena masih digunakan oleh ".implode(' & ', $parts).'. Hapus atau pindahkan user ke profil lain terlebih dahulu.');
+        }
 
         try {
             Radgroupreply::query()->where('groupname', $name)->delete();

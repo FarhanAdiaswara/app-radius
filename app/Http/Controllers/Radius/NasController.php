@@ -201,17 +201,40 @@ class NasController extends Controller
     }
 
     /**
-     * Unified Delete: removes system-managed profiles on MikroTik, Router record, and matching FreeRADIUS `nas` entry.
+     * Unified Delete: removes system-managed profiles & reverts RADIUS settings on MikroTik,
+     * removes Router record, and deletes matching FreeRADIUS `nas` entry.
      */
     public function destroy(Router $router): RedirectResponse
     {
         $name = $router->name;
         $host = $router->host;
+        $radiusServerIp = trim((string) ($router->radius_server_ip ?: AppSetting::getValue('radius_server_ip', '')));
+
+        $notes = [];
+        $warnings = [];
 
         // 1. Clean up system-managed profiles (rad-hs-* / rad-pppoe-*) on MikroTik before deleting router
         $cleanup = $this->profileSync->cleanupSystemProfilesFromRouter($router);
+        if ($cleanup['deleted'] > 0) {
+            $notes[] = "{$cleanup['deleted']} profil sistem (rad-hs-*/rad-pppoe-*) dihapus dari MikroTik";
+        }
+        if (! empty($cleanup['error'])) {
+            $warnings[] = 'pembersihan profil di MikroTik gagal ('.$cleanup['error'].')';
+        }
 
-        // 2. Remove matching FreeRADIUS `nas` entry & reload FreeRADIUS
+        // 2. Revert MikroTik RADIUS config (remove /radius client, disable incoming, set Hotspot & PPP AAA use-radius=no)
+        try {
+            $resetRes = MikrotikService::fromRouter($router, maxTimeout: 4)->removeRadiusConfig($radiusServerIp);
+            $notes[] = sprintf(
+                'RADIUS di MikroTik dikembalikan ke awal (%d client dihapus, Incoming nonaktif, Hotspot %d profil & PPP AAA use-radius=no)',
+                $resetRes['removed_radius'],
+                $resetRes['hotspot_profiles_reset']
+            );
+        } catch (Throwable $e) {
+            $warnings[] = 'reset konfigurasi RADIUS di MikroTik gagal ('.$e->getMessage().')';
+        }
+
+        // 3. Remove matching FreeRADIUS `nas` entry & reload FreeRADIUS
         $nasDeleted = false;
         try {
             Nas::query()->where('nasname', $host)->delete();
@@ -224,22 +247,23 @@ class NasController extends Controller
         $this->profileSync->forgetCatalogCache();
 
         if ($nasDeleted) {
-            $this->reloadFreeRadius();
+            $reload = $this->reloadFreeRadius();
+            if ($reload['reloaded']) {
+                $notes[] = 'FreeRADIUS otomatis di-reload';
+            }
         }
 
-        $deletedNote = $cleanup['deleted'] > 0
-            ? " & {$cleanup['deleted']} profil sistem (rad-hs-*/rad-pppoe-*) dihapus dari MikroTik"
-            : '';
+        $suffix = ! empty($notes) ? ' & '.implode(' + ', $notes) : '';
 
-        if (! empty($cleanup['error'])) {
+        if (! empty($warnings)) {
             return redirect()
                 ->route('radius.nas')
-                ->with('warning', "Router & NAS \"{$name}\" ({$host}) berhasil dihapus, namun pembersihan profil di MikroTik gagal ({$cleanup['error']}).");
+                ->with('warning', "Router & NAS \"{$name}\" ({$host}) berhasil dihapus{$suffix}, namun: ".implode('; ', $warnings).'.');
         }
 
         return redirect()
             ->route('radius.nas')
-            ->with('success', "Router & NAS \"{$name}\" ({$host}) berhasil dihapus{$deletedNote}.");
+            ->with('success', "Router & NAS \"{$name}\" ({$host}) berhasil dihapus{$suffix}.");
     }
 
     /**

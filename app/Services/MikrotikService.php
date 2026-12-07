@@ -333,17 +333,27 @@ class MikrotikService
             default => 'hotspot,ppp',
         };
 
-        // 1. Add or update /radius client entry matching the FreeRADIUS server IP
-        $existing = $client->query(
-            (new Query('/radius/print'))->where('address', $radiusIp)
-        )->read();
+        // 1. Add or update /radius client entry matching the FreeRADIUS server IP & place at the very top
+        $allRadius = $client->query(new Query('/radius/print'))->read();
+        $allRadius = is_array($allRadius) ? array_values(array_filter($allRadius, fn ($r) => is_array($r) && ! empty($r['.id']))) : [];
+        $firstId = $allRadius[0]['.id'] ?? null;
+
+        $existingId = null;
+        foreach ($allRadius as $entry) {
+            if (trim((string) ($entry['address'] ?? '')) === $radiusIp) {
+                $existingId = $entry['.id'];
+                break;
+            }
+        }
 
         $action = 'added';
-        if (is_array($existing) && count($existing) > 0 && ! empty($existing[0]['.id'])) {
+        $movedToTop = false;
+
+        if ($existingId !== null) {
             $action = 'updated';
-            $client->query(
+            $setRes = $client->query(
                 (new Query('/radius/set'))
-                    ->equal('.id', $existing[0]['.id'])
+                    ->equal('.id', $existingId)
                     ->equal('service', $serviceValue)
                     ->equal('secret', $secret)
                     ->equal('authentication-port', '1812')
@@ -351,17 +361,57 @@ class MikrotikService
                     ->equal('disabled', 'no')
                     ->equal('comment', 'RadiusOps Auto-Config')
             )->read();
+            $this->assertNoTrap($setRes, 'Memperbarui RADIUS client di MikroTik');
+
+            if ($firstId !== null && $existingId !== $firstId) {
+                $moveRes = $client->query(
+                    (new Query('/radius/move'))
+                        ->equal('numbers', $existingId)
+                        ->equal('destination', $firstId)
+                )->read();
+                $this->assertNoTrap($moveRes, 'Memindahkan RADIUS client ke posisi paling atas');
+                $movedToTop = true;
+            }
         } else {
-            $client->query(
-                (new Query('/radius/add'))
-                    ->equal('service', $serviceValue)
-                    ->equal('address', $radiusIp)
-                    ->equal('secret', $secret)
-                    ->equal('authentication-port', '1812')
-                    ->equal('accounting-port', '1813')
-                    ->equal('timeout', '3000ms')
-                    ->equal('comment', 'RadiusOps Auto-Config')
-            )->read();
+            $addQuery = (new Query('/radius/add'))
+                ->equal('service', $serviceValue)
+                ->equal('address', $radiusIp)
+                ->equal('secret', $secret)
+                ->equal('authentication-port', '1812')
+                ->equal('accounting-port', '1813')
+                ->equal('timeout', '3000ms')
+                ->equal('comment', 'RadiusOps Auto-Config');
+
+            if ($firstId !== null) {
+                $addQuery->equal('place-before', $firstId);
+                $movedToTop = true;
+            }
+
+            $addRes = $client->query($addQuery)->read();
+            $this->assertNoTrap($addRes, 'Menambahkan RADIUS client di MikroTik');
+
+            // Verify entry is indeed at index 0; if RouterOS appended it, explicitly move to top
+            $afterAdd = $client->query(new Query('/radius/print'))->read();
+            $afterAdd = is_array($afterAdd) ? array_values(array_filter($afterAdd, fn ($r) => is_array($r) && ! empty($r['.id']))) : [];
+            if (count($afterAdd) > 1) {
+                $topId = $afterAdd[0]['.id'];
+                $newId = null;
+                foreach ($afterAdd as $entry) {
+                    if (trim((string) ($entry['address'] ?? '')) === $radiusIp) {
+                        $newId = $entry['.id'];
+                        break;
+                    }
+                }
+                if ($newId !== null && $newId !== $topId) {
+                    $moveRes = $client->query(
+                        (new Query('/radius/move'))
+                            ->equal('numbers', $newId)
+                            ->equal('destination', $topId)
+                    )->read();
+                    $this->assertNoTrap($moveRes, 'Memindahkan RADIUS client baru ke posisi paling atas');
+                    $movedToTop = true;
+                }
+            }
         }
 
         // 2. Enable RADIUS Incoming (CoA / Disconnect)
@@ -390,21 +440,110 @@ class MikrotikService
             }
         }
 
+        // 4. Enable PPP AAA use-radius=yes for PPPoE / both
+        $pppAaaEnabled = false;
+        if (in_array($serviceType, ['pppoe', 'both'], true)) {
+            $client->query(
+                (new Query('/ppp/aaa/set'))
+                    ->equal('use-radius', 'yes')
+                    ->equal('accounting', 'yes')
+            )->read();
+            $pppAaaEnabled = true;
+        }
+
         return [
             'ok' => true,
             'action' => $action,
+            'moved_to_top' => $movedToTop,
             'radius_server_ip' => $radiusIp,
             'service' => $serviceValue,
             'coa_port' => $coaPort,
             'hotspot_profiles_updated' => $hotspotProfilesUpdated,
+            'ppp_aaa_enabled' => $pppAaaEnabled,
             'message' => sprintf(
-                'RADIUS di MikroTik berhasil %s (Server: %s, Service: %s, CoA: %d%s).',
+                'RADIUS di MikroTik berhasil %s di posisi paling atas (Server: %s, Service: %s, CoA: %d%s%s).',
                 $action === 'updated' ? 'diperbarui' : 'ditambahkan',
                 $radiusIp,
                 $serviceValue,
                 $coaPort,
-                $hotspotProfilesUpdated > 0 ? ", {$hotspotProfilesUpdated} Hotspot profile aktifkan use-radius" : ''
+                $hotspotProfilesUpdated > 0 ? ", {$hotspotProfilesUpdated} Hotspot profile aktifkan use-radius" : '',
+                $pppAaaEnabled ? ', PPP AAA use-radius aktif' : ''
             ),
+        ];
+    }
+
+    /**
+     * Revert MikroTik RADIUS configuration back to default when removing a router from RadiusOps:
+     * - Remove matching /radius client entry
+     * - Disable /radius/incoming (accept=no)
+     * - Set /ip/hotspot/profile use-radius=no
+     * - Set /ppp/aaa use-radius=no
+     *
+     * @return array{removed_radius: int, hotspot_profiles_reset: int, incoming_disabled: bool, ppp_aaa_reset: bool}
+     */
+    public function removeRadiusConfig(?string $radiusServerIp = null): array
+    {
+        $client = $this->client();
+        $radiusIp = trim((string) ($radiusServerIp ?? ''));
+
+        // 1. Remove /radius client entries created by RadiusOps or matching radiusServerIp
+        $removedRadius = 0;
+        $entries = $client->query(new Query('/radius/print'))->read();
+        if (is_array($entries)) {
+            foreach ($entries as $entry) {
+                if (! is_array($entry) || empty($entry['.id'])) {
+                    continue;
+                }
+                $addr = trim((string) ($entry['address'] ?? ''));
+                $comment = trim((string) ($entry['comment'] ?? ''));
+
+                if ($comment === 'RadiusOps Auto-Config' || ($radiusIp !== '' && $addr === $radiusIp)) {
+                    $client->query(
+                        (new Query('/radius/remove'))
+                            ->equal('.id', $entry['.id'])
+                    )->read();
+                    $removedRadius++;
+                }
+            }
+        }
+
+        // 2. Uncheck RADIUS Incoming (accept=no)
+        $client->query(
+            (new Query('/radius/incoming/set'))
+                ->equal('accept', 'no')
+        )->read();
+
+        // 3. Reset all Hotspot Server Profiles to use-radius=no
+        $hotspotProfilesReset = 0;
+        $hsProfiles = $client->query(new Query('/ip/hotspot/profile/print'))->read();
+        if (is_array($hsProfiles)) {
+            foreach ($hsProfiles as $hp) {
+                if (! is_array($hp) || empty($hp['.id'])) {
+                    continue;
+                }
+                $useRadius = strtolower((string) ($hp['use-radius'] ?? ''));
+                if ($useRadius === 'yes' || $useRadius === 'true') {
+                    $client->query(
+                        (new Query('/ip/hotspot/profile/set'))
+                            ->equal('.id', $hp['.id'])
+                            ->equal('use-radius', 'no')
+                    )->read();
+                    $hotspotProfilesReset++;
+                }
+            }
+        }
+
+        // 4. Reset PPP AAA to use-radius=no
+        $client->query(
+            (new Query('/ppp/aaa/set'))
+                ->equal('use-radius', 'no')
+        )->read();
+
+        return [
+            'removed_radius' => $removedRadius,
+            'hotspot_profiles_reset' => $hotspotProfilesReset,
+            'incoming_disabled' => true,
+            'ppp_aaa_reset' => true,
         ];
     }
 

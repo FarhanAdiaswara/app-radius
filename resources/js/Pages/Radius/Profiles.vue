@@ -23,8 +23,10 @@ import AppSelect from '../../Components/AppSelect.vue';
 import TablePagination from '../../Components/TablePagination.vue';
 import { useConfirm } from '../../Composables/useConfirm';
 import { useTablePagination } from '../../Composables/useTablePagination';
+import { useToast } from '../../Composables/useToast';
 
 const { confirm: confirmDialog } = useConfirm();
+const toast = useToast();
 
 const props = defineProps({
     profiles: { type: Array, default: () => [] },
@@ -235,6 +237,14 @@ const submitProfile = () => {
 };
 
 const deleteProfile = async (profile) => {
+    if ((profile.users_count || 0) > 0) {
+        toast.warning(
+            `Profil "${profile.name}" tidak dapat dihapus karena masih digunakan oleh ${profile.users_count} user/voucher.`,
+            { title: 'Profil Sedang Digunakan' }
+        );
+        return;
+    }
+
     const hasCustomMtGroup =
         profile.mikrotik_group &&
         !['default', 'default-encryption'].includes(String(profile.mikrotik_group).toLowerCase());
@@ -422,7 +432,16 @@ const ipPoolOptions = computed(() => [
                                         <button type="button" @click="openEditModal(p)" class="p-1 rounded-lg text-indigo-500 hover:bg-indigo-500/15 cursor-pointer" title="Edit Profile">
                                             <Edit3 class="w-3.5 h-3.5" />
                                         </button>
-                                        <button type="button" @click="deleteProfile(p)" class="p-1 rounded-lg text-rose-500 hover:bg-rose-500/15 cursor-pointer" title="Delete Profile">
+                                        <button
+                                            type="button"
+                                            @click="deleteProfile(p)"
+                                            :class="(p.users_count || 0) > 0
+                                                ? 'p-1 rounded-lg text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                                                : 'p-1 rounded-lg text-rose-500 hover:bg-rose-500/15 cursor-pointer'"
+                                            :title="(p.users_count || 0) > 0
+                                                ? `Tidak dapat dihapus — sedang digunakan oleh ${p.users_count} user/voucher`
+                                                : 'Delete Profile'"
+                                        >
                                             <Trash2 class="w-3.5 h-3.5" />
                                         </button>
                                     </div>
@@ -495,7 +514,16 @@ const ipPoolOptions = computed(() => [
                                         <button type="button" @click="openEditModal(p)" class="p-1 rounded-lg text-violet-500 hover:bg-violet-500/15 cursor-pointer" title="Edit PPPoE Profile">
                                             <Edit3 class="w-3.5 h-3.5" />
                                         </button>
-                                        <button type="button" @click="deleteProfile(p)" class="p-1 rounded-lg text-rose-500 hover:bg-rose-500/15 cursor-pointer" title="Delete Profile">
+                                        <button
+                                            type="button"
+                                            @click="deleteProfile(p)"
+                                            :class="(p.users_count || 0) > 0
+                                                ? 'p-1 rounded-lg text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                                                : 'p-1 rounded-lg text-rose-500 hover:bg-rose-500/15 cursor-pointer'"
+                                            :title="(p.users_count || 0) > 0
+                                                ? `Tidak dapat dihapus — sedang digunakan oleh ${p.users_count} user/voucher`
+                                                : 'Delete Profile'"
+                                        >
                                             <Trash2 class="w-3.5 h-3.5" />
                                         </button>
                                     </div>

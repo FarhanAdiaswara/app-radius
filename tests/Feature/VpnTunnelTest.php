@@ -134,7 +134,9 @@ class VpnTunnelTest extends TestCase
         $wgText = (string) $wgScript->json('script');
         $this->assertStringContainsString('/interface wireguard add', $wgText);
         $this->assertStringContainsString('address=10.99.0.2 src-address=10.99.0.10 secret="WGSECRET01"', $wgText);
-        $this->assertStringContainsString('place-before=0', $wgText);
+        $this->assertStringContainsString(':if ([:len [/radius find]] > 0) do={', $wgText);
+        $this->assertStringContainsString('place-before=([/radius find]->0)', $wgText);
+        $this->assertStringNotContainsString('place-before=0', $wgText);
         $this->assertStringContainsString('/ip hotspot profile set [find name!="default"] use-radius=yes', $wgText);
         $this->assertStringContainsString('/ppp aaa set use-radius=no', $wgText);
         $this->assertStringContainsString('/ip hotspot user profile add name="rad-hs-1-Paket-1Hari" add-mac-cookie=yes mac-cookie-timeout="3d 00:00:00"', $wgText);
@@ -151,5 +153,22 @@ class VpnTunnelTest extends TestCase
         $this->assertStringContainsString('/ip hotspot profile set [find name!="default"] use-radius=no', $l2tpText);
         $this->assertStringContainsString('/ppp profile add name="rad-pppoe-2-Home-20M" only-one=yes local-address=10.10.0.1 remote-address="pool-pppoe"', $l2tpText);
         $this->assertStringNotContainsString('rad-hs-1-Paket-1Hari', $l2tpText);
+
+        // 6. Deleting a VPN peer that is STILL registered in Router & NAS must be blocked
+        $blockedDelete = $this->actingAs($admin)->delete("/radius/vpn/peers/{$wgPeer->id}");
+        $blockedDelete->assertRedirect('/radius/vpn');
+        $blockedDelete->assertSessionHas('error');
+        $this->assertDatabaseHas('vpn_peers', ['id' => $wgPeer->id]);
+
+        // 7. Once removed from both Router & FreeRADIUS NAS, deleting the VPN peer succeeds
+        Router::query()->where('host', '10.99.0.10')->delete();
+        try {
+            \App\Models\Radius\Nas::query()->where('nasname', '10.99.0.10')->delete();
+        } catch (\Throwable) {
+        }
+        $okDelete = $this->actingAs($admin)->delete("/radius/vpn/peers/{$wgPeer->id}");
+        $okDelete->assertRedirect('/radius/vpn');
+        $okDelete->assertSessionHas('success');
+        $this->assertDatabaseMissing('vpn_peers', ['id' => $wgPeer->id]);
     }
 }

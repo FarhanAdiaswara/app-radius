@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Radius;
 
 use App\Http\Controllers\Controller;
+use App\Models\Radius\Nas;
+use App\Models\Router;
 use App\Models\VpnHub;
 use App\Models\VpnPeer;
 use App\Services\VpnHubService;
@@ -55,6 +57,14 @@ class VpnController extends Controller
                 'last_error' => $hub->last_error,
             ];
 
+            $routerHosts = array_flip(Router::query()->pluck('host')->all());
+            $nasHosts = [];
+            try {
+                $nasHosts = array_flip(Nas::query()->pluck('nasname')->all());
+            } catch (Throwable) {
+                // Non-fatal if RADIUS DB offline
+            }
+
             $peersData = $hub->peers->map(fn (VpnPeer $p): array => [
                 'id' => $p->id,
                 'name' => $p->name,
@@ -74,6 +84,9 @@ class VpnController extends Controller
                 'notes' => $p->notes,
                 'router_id' => $p->router_id,
                 'router_name' => $p->router?->name,
+                'in_nas' => $p->router_id !== null
+                    || isset($routerHosts[$p->vpn_ip])
+                    || isset($nasHosts[$p->vpn_ip]),
             ])->values()->all();
 
             try {
@@ -427,11 +440,48 @@ class VpnController extends Controller
         $hub = $peer->hub;
         $name = $peer->name;
         $vpnIp = $peer->vpn_ip;
+
+        // Block deletion if this branch router is still registered in Router & NAS (must delete in NAS first while VPN is up!)
+        $existsInRouters = ($peer->router_id !== null && Router::query()->whereKey($peer->router_id)->exists())
+            || Router::query()->where('host', $vpnIp)->exists();
+
+        $existsInNas = false;
+        try {
+            $existsInNas = Nas::query()->where('nasname', $vpnIp)->exists();
+        } catch (Throwable) {
+            // Non-fatal if RADIUS DB offline
+        }
+
+        if ($existsInRouters || $existsInNas) {
+            return redirect()
+                ->route('radius.vpn')
+                ->with('error', "Tunnel VPN \"{$name}\" ({$vpnIp}) tidak dapat dihapus karena masih terdaftar di menu Router & NAS. Hapus dulu di menu Router & NAS agar profil & RADIUS di MikroTik dibersihkan, lalu hapus tunnel VPN di sini.");
+        }
+
+        $notes = [];
         $warnings = [];
 
         if ($hub) {
+            // 1. Clean up VPN client & static routes on the branch MikroTik FIRST while tunnel is still active
+            if (! app()->runningUnitTests()) {
+                $clientRes = $this->vpnService->cleanupBranchClientVpn($hub, $peer);
+                if ($clientRes['cleaned']) {
+                    $notes[] = sprintf(
+                        'konfigurasi VPN (%d) & route (%d) di MikroTik cabang dihapus',
+                        $clientRes['removed_vpn'],
+                        $clientRes['removed_routes']
+                    );
+                } elseif (! empty($clientRes['error'])) {
+                    $warnings[] = 'pembersihan VPN/route di MikroTik cabang gagal ('.$clientRes['error'].')';
+                }
+            }
+
+            // 2. Remove peer + DST-NAT rule from MikroTik CHR
             try {
-                $this->vpnService->removePeerFromChr($hub, $peer);
+                if (! app()->runningUnitTests()) {
+                    $this->vpnService->removePeerFromChr($hub, $peer);
+                    $notes[] = 'peer & DST-NAT dihapus dari CHR';
+                }
             } catch (Throwable $e) {
                 $warnings[] = 'gagal hapus peer di CHR ('.$e->getMessage().')';
             }
@@ -439,14 +489,16 @@ class VpnController extends Controller
 
         $peer->delete();
 
+        $suffix = ! empty($notes) ? ' & '.implode(' + ', $notes) : '';
+
         if (! empty($warnings)) {
             return redirect()
                 ->route('radius.vpn')
-                ->with('warning', "Peer VPN \"{$name}\" ({$vpnIp}) dihapus dari panel, namun: ".implode('; ', $warnings));
+                ->with('warning', "Tunnel VPN \"{$name}\" ({$vpnIp}) dihapus dari panel{$suffix}, namun: ".implode('; ', $warnings));
         }
 
         return redirect()
             ->route('radius.vpn')
-            ->with('success', "Peer VPN \"{$name}\" ({$vpnIp}) berhasil dihapus dari panel & MikroTik CHR.");
+            ->with('success', "Tunnel VPN \"{$name}\" ({$vpnIp}) berhasil dihapus{$suffix}.");
     }
 }

@@ -296,11 +296,19 @@ const syncPeer = (peer) => {
 };
 
 const deletePeer = async (peer) => {
+    if (peer.in_nas) {
+        toast.warning(
+            `Tunnel "${peer.name}" (${peer.vpn_ip}) tidak dapat dihapus karena masih terdaftar di menu Router & NAS. Hapus dulu di Router & NAS.`,
+            { title: 'Masih Terdaftar di NAS' }
+        );
+        return;
+    }
+
     const ok = await confirmDialog({
-        title: 'Hapus Peer VPN Cabang?',
-        message: 'Peer WireGuard / PPP Secret akan dihapus dari MikroTik CHR dan daftar VPN panel.',
+        title: 'Hapus Tunnel VPN Cabang?',
+        message: 'Konfigurasi VPN client & route di MikroTik cabang serta peer + rule DST-NAT di MikroTik CHR akan dihapus otomatis.',
         detail: `${peer.name} (${peer.vpn_ip} • ${peer.protocol.toUpperCase()})`,
-        confirmText: 'Ya, Hapus',
+        confirmText: 'Ya, Hapus Tunnel',
         variant: 'danger',
     });
     if (!ok) return;
@@ -734,8 +742,12 @@ const protocolBadge = (proto) => {
                                         <button
                                             type="button"
                                             @click="deletePeer(p)"
-                                            class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/15 cursor-pointer"
-                                            title="Hapus Peer"
+                                            :class="p.in_nas
+                                                ? 'p-1.5 rounded-lg text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                                                : 'p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/15 cursor-pointer'"
+                                            :title="p.in_nas
+                                                ? 'Tidak dapat dihapus — hapus dulu di menu Router & NAS'
+                                                : 'Hapus Tunnel VPN (bersihkan MikroTik cabang & CHR)'"
                                         >
                                             <Trash2 class="w-3.5 h-3.5" />
                                         </button>

@@ -4,6 +4,8 @@ namespace App\Services;
 
 use App\Models\AppSetting;
 use App\Models\Router;
+use App\Models\VpnHub;
+use App\Models\VpnPeer;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -147,6 +149,36 @@ class BackupRestoreService
             })
             ->all();
 
+        $vpnHubs = Schema::hasTable('vpn_hubs')
+            ? VpnHub::query()->orderBy('id')->get()->map(function (VpnHub $h): array {
+                $row = $h->getAttributes();
+                foreach (['api_password', 'server_wg_private_key', 'l2tp_ipsec_secret', 'server_ppp_password'] as $encField) {
+                    try {
+                        $row[$encField] = $h->{$encField};
+                    } catch (Throwable) {
+                        $row[$encField] = null;
+                    }
+                }
+
+                return $row;
+            })->all()
+            : [];
+
+        $vpnPeers = Schema::hasTable('vpn_peers')
+            ? VpnPeer::query()->orderBy('id')->get()->map(function (VpnPeer $p): array {
+                $row = $p->getAttributes();
+                foreach (['wg_private_key', 'ppp_password', 'api_password'] as $encField) {
+                    try {
+                        $row[$encField] = $p->{$encField};
+                    } catch (Throwable) {
+                        $row[$encField] = null;
+                    }
+                }
+
+                return $row;
+            })->all()
+            : [];
+
         $panelData = [
             'app_settings' => $this->dumpTable('app_settings'),
             'routers' => $routers,
@@ -155,6 +187,8 @@ class BackupRestoreService
             'pppoe_users' => $this->dumpTable('pppoe_users'),
             'voucher_templates' => $this->dumpTable('voucher_templates'),
             'hotspot_logos' => $this->dumpTable('hotspot_logos'),
+            'vpn_hubs' => $vpnHubs,
+            'vpn_peers' => $vpnPeers,
         ];
 
         if ($includeUsers) {
@@ -383,6 +417,39 @@ class BackupRestoreService
 
                 // Hotspot Logos metadata
                 $restoredPanelCounts['hotspot_logos'] = $this->replaceTable('hotspot_logos', $panel['hotspot_logos'] ?? []);
+
+                // VPN Hubs & Peers (re-encrypt sensitive fields with THIS VM's APP_KEY)
+                if (Schema::hasTable('vpn_hubs') && array_key_exists('vpn_hubs', $panel)) {
+                    $hubRows = [];
+                    foreach (($panel['vpn_hubs'] ?? []) as $row) {
+                        if (! is_array($row)) {
+                            continue;
+                        }
+                        foreach (['api_password', 'server_wg_private_key', 'l2tp_ipsec_secret', 'server_ppp_password'] as $encField) {
+                            if (isset($row[$encField]) && $row[$encField] !== null && $row[$encField] !== '') {
+                                $row[$encField] = Crypt::encryptString((string) $row[$encField]);
+                            }
+                        }
+                        $hubRows[] = $row;
+                    }
+                    $restoredPanelCounts['vpn_hubs'] = $this->replaceTable('vpn_hubs', $hubRows);
+                }
+
+                if (Schema::hasTable('vpn_peers') && array_key_exists('vpn_peers', $panel)) {
+                    $peerRows = [];
+                    foreach (($panel['vpn_peers'] ?? []) as $row) {
+                        if (! is_array($row)) {
+                            continue;
+                        }
+                        foreach (['wg_private_key', 'ppp_password', 'api_password'] as $encField) {
+                            if (isset($row[$encField]) && $row[$encField] !== null && $row[$encField] !== '') {
+                                $row[$encField] = Crypt::encryptString((string) $row[$encField]);
+                            }
+                        }
+                        $peerRows[] = $row;
+                    }
+                    $restoredPanelCounts['vpn_peers'] = $this->replaceTable('vpn_peers', $peerRows);
+                }
 
                 // Optional: Admin/Operator Users
                 if ($restoreUsers && ! empty($panel['users']) && is_array($panel['users'])) {

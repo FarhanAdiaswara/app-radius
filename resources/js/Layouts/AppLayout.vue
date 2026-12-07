@@ -5,6 +5,7 @@ import {
     Activity,
     Archive,
     FileCode2,
+    Globe,
     History,
     Image,
     Layers,
@@ -127,6 +128,7 @@ const navGroups = [
         items: [
             { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
             { label: 'Router & NAS', href: '/radius/nas', icon: Server },
+            { label: 'VPN Hub CHR', href: '/radius/vpn', icon: Globe },
             { label: 'Profiles', href: '/radius/profiles', icon: Layers },
             { label: 'Users Hotspot', href: '/radius/users', icon: Users },
             { label: 'Users PPPoE', href: '/radius/pppoe-users', icon: Radio },

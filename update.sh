@@ -120,7 +120,16 @@ write_status "running" "$CURRENT_STEP"
 log "==> ${CURRENT_STEP}..."
 chown -R www-data:www-data "${APP_DIR}/storage" "${APP_DIR}/bootstrap/cache" "${APP_DIR}/public/build" 2>/dev/null || true
 chmod -R 775 "${APP_DIR}/storage" "${APP_DIR}/bootstrap/cache" 2>/dev/null || true
-chmod +x "${APP_DIR}/update.sh" "${APP_DIR}/install.sh" 2>/dev/null || true
+chmod +x "${APP_DIR}/update.sh" "${APP_DIR}/install.sh" "${APP_DIR}/vpn-tunnel.sh" 2>/dev/null || true
+
+# Auto-provision narrow sudoers for VPN tunnel helper on existing VMs
+if [[ -f "${APP_DIR}/vpn-tunnel.sh" && ! -f /etc/sudoers.d/app-radius-vpn ]]; then
+    cat > /etc/sudoers.d/app-radius-vpn <<EOF
+www-data ALL=(root) NOPASSWD: /usr/bin/bash ${APP_DIR}/vpn-tunnel.sh *, /bin/bash ${APP_DIR}/vpn-tunnel.sh *
+EOF
+    chmod 440 /etc/sudoers.d/app-radius-vpn
+    visudo -cf /etc/sudoers.d/app-radius-vpn >/dev/null 2>&1 || rm -f /etc/sudoers.d/app-radius-vpn
+fi
 
 # Mark success BEFORE restarting php8.3-fpm so polling browser receives clean completion
 log "==> Update selesai! (${OLD_COMMIT} -> ${NEW_COMMIT})"

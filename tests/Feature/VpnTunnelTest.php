@@ -1,0 +1,115 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Router;
+use App\Models\User;
+use App\Models\VpnHub;
+use App\Models\VpnPeer;
+use App\Services\VpnHubService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\TestCase;
+
+class VpnTunnelTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_wireguard_keypair_generation_produces_valid_32_byte_base64_keys(): void
+    {
+        $service = app(VpnHubService::class);
+        $kp = $service->generateWireGuardKeypair();
+
+        $this->assertSame(32, strlen(base64_decode($kp['private'], true)));
+        $this->assertSame(32, strlen(base64_decode($kp['public'], true)));
+        $this->assertNotSame($kp['private'], $kp['public']);
+    }
+
+    public function test_can_save_vpn_hub_add_branch_peers_and_generate_scripts_for_wireguard_l2tp_and_sstp(): void
+    {
+        $admin = User::factory()->create(['is_active' => true]);
+
+        // 1. Save CHR Hub (skip live API sync in unit test)
+        $res = $this->actingAs($admin)->post('/radius/vpn/hub', [
+            'name' => 'CHR-Jakarta-Hub',
+            'public_host' => '103.55.10.20',
+            'api_port' => 8728,
+            'api_username' => 'admin',
+            'api_password' => 'chr-secret',
+            'api_use_ssl' => false,
+            'vm_protocol' => 'wireguard',
+            'subnet' => '10.99.0.0/24',
+            'hub_vpn_ip' => '10.99.0.1',
+            'server_vpn_ip' => '10.99.0.2',
+            'wg_interface' => 'wg-radiusops',
+            'wg_port' => 51820,
+            'ppp_profile' => 'vpn-radiusops',
+            'l2tp_ipsec_secret' => 'ipsec-key-123',
+            'server_ppp_username' => 'radiusops-server',
+            'sync_chr' => false,
+        ]);
+        $res->assertRedirect('/radius/vpn');
+
+        $hub = VpnHub::query()->firstOrFail();
+        $hub->update(['chr_wg_public_key' => base64_encode(random_bytes(32))]);
+        $this->assertNotEmpty($hub->server_wg_public_key);
+        $this->assertNotEmpty($hub->server_wg_private_key);
+
+        // 2. Add WireGuard branch peer (auto-allocates 10.99.0.10 & registers Router)
+        $wgRes = $this->actingAs($admin)->post('/radius/vpn/peers', [
+            'name' => 'Cabang-WireGuard',
+            'protocol' => 'wireguard',
+            'service_type' => 'hotspot',
+            'coa_port' => 3799,
+            'radius_secret' => 'WGSECRET01',
+            'sync_chr' => false,
+            'register_nas' => true,
+        ]);
+        $wgRes->assertRedirect('/radius/vpn');
+
+        $wgPeer = VpnPeer::where('name', 'Cabang-WireGuard')->firstOrFail();
+        $this->assertSame('10.99.0.10', $wgPeer->vpn_ip);
+        $this->assertNotEmpty($wgPeer->wg_public_key);
+        $this->assertNotEmpty($wgPeer->wg_private_key);
+        $this->assertDatabaseHas('routers', [
+            'host' => '10.99.0.10',
+            'radius_secret' => 'WGSECRET01',
+            'radius_server_ip' => '10.99.0.2',
+        ]);
+
+        // 3. Add L2TP branch peer (auto-allocates 10.99.0.11)
+        $this->actingAs($admin)->post('/radius/vpn/peers', [
+            'name' => 'Cabang-L2TP',
+            'protocol' => 'l2tp',
+            'service_type' => 'pppoe',
+            'coa_port' => 3799,
+            'radius_secret' => 'L2TPSECRET02',
+            'sync_chr' => false,
+            'register_nas' => false,
+        ])->assertRedirect('/radius/vpn');
+
+        $l2tpPeer = VpnPeer::where('name', 'Cabang-L2TP')->firstOrFail();
+        $this->assertSame('10.99.0.11', $l2tpPeer->vpn_ip);
+        $this->assertNotEmpty($l2tpPeer->ppp_username);
+        $this->assertNotEmpty($l2tpPeer->ppp_password);
+
+        // 4. Verify WireGuard script endpoint
+        $wgScript = $this->actingAs($admin)->getJson("/radius/vpn/peers/{$wgPeer->id}/script");
+        $wgScript->assertOk()->assertJsonPath('ok', true);
+        $wgText = (string) $wgScript->json('script');
+        $this->assertStringContainsString('/interface wireguard add', $wgText);
+        $this->assertStringContainsString('address=10.99.0.2 src-address=10.99.0.10 secret="WGSECRET01"', $wgText);
+        $this->assertStringContainsString('place-before=0', $wgText);
+        $this->assertStringContainsString('/ip hotspot profile set [find name!="default"] use-radius=yes', $wgText);
+        $this->assertStringContainsString('/ppp aaa set use-radius=no', $wgText);
+
+        // 5. Verify L2TP script endpoint
+        $l2tpScript = $this->actingAs($admin)->getJson("/radius/vpn/peers/{$l2tpPeer->id}/script");
+        $l2tpScript->assertOk()->assertJsonPath('ok', true);
+        $l2tpText = (string) $l2tpScript->json('script');
+        $this->assertStringContainsString('/interface l2tp-client add', $l2tpText);
+        $this->assertStringContainsString('use-ipsec=yes ipsec-secret="ipsec-key-123"', $l2tpText);
+        $this->assertStringContainsString('address=10.99.0.2 src-address=10.99.0.11 secret="L2TPSECRET02"', $l2tpText);
+        $this->assertStringContainsString('/ppp aaa set use-radius=yes accounting=yes', $l2tpText);
+        $this->assertStringContainsString('/ip hotspot profile set [find name!="default"] use-radius=no', $l2tpText);
+    }
+}

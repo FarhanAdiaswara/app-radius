@@ -19,7 +19,7 @@ class UpdateChangelogTest extends TestCase
         $changelog = $service->parseChangelog();
 
         $this->assertNotEmpty($changelog);
-        $this->assertSame('1.4.0', $changelog[0]['version']);
+        $this->assertMatchesRegularExpression('/^\d+\.\d+\.\d+$/', $changelog[0]['version']);
         $this->assertNotEmpty($changelog[0]['sections']);
 
         $response = $this->actingAs($admin)->get('/radius/updates');

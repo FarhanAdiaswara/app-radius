@@ -1,5 +1,12 @@
 # Changelog — RadiusOps (app-radius)
 
+## [1.5.0] - 2026-12-07
+### Fitur Baru
+- Modul **VPN Hub MikroTik CHR** (`/radius/vpn`) untuk menghubungkan server FreeRADIUS lokal ke MikroTik cabang lintas jaringan / beda ISP melalui MikroTik CHR IP Publik.
+- Mendukung **WireGuard (RouterOS v7)** sekaligus **L2TP & SSTP (RouterOS v6 & v7)** — lengkap dengan generator pasangan kunci Curve25519 otomatis, sinkronisasi peer ke CHR via API, auto-connect tunnel di VM Ubuntu/Debian (`vpn-tunnel.sh`), pendaftaran otomatis ke **Router & NAS**, dan generator **Script MikroTik 1× copy-paste** (VPN + `/radius` dengan `src-address` IP VPN + CoA).
+- Integrasi data `vpn_hubs` & `vpn_peers` ke dalam **Backup & Restore** portabel lintas VM.
+- Favicon SVG, ICO, dan Apple Touch Icon khas RadiusOps.
+
 ## [1.4.0] - 2026-12-07
 ### Fitur Baru
 - Halaman **Changelog & Update Aplikasi** (`/radius/updates`) lengkap dengan pengecekan versi terbaru dari GitHub, daftar commit masuk, serta tombol **Update Sekarang** dengan live log progres.

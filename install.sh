@@ -233,7 +233,7 @@ apt-get update -y
 apt-get install -y \
     curl wget git unzip sudo ca-certificates gnupg lsb-release \
     apt-transport-https debian-keyring debian-archive-keyring \
-    openssl python3 cron
+    openssl python3 cron wireguard-tools
 
 if [[ -z "$OS_CODENAME" ]]; then
     OS_CODENAME="$(lsb_release -sc)"
@@ -495,6 +495,13 @@ www-data ALL=(root) NOPASSWD: /usr/bin/bash ${INSTALL_DIR}/update.sh, /bin/bash 
 EOF
 chmod 440 /etc/sudoers.d/app-radius-updater
 visudo -cf /etc/sudoers.d/app-radius-updater >/dev/null
+
+# Allow www-data to run ONLY vpn-tunnel.sh for CHR VPN Hub auto-connect
+cat > /etc/sudoers.d/app-radius-vpn <<EOF
+www-data ALL=(root) NOPASSWD: /usr/bin/bash ${INSTALL_DIR}/vpn-tunnel.sh *, /bin/bash ${INSTALL_DIR}/vpn-tunnel.sh *
+EOF
+chmod 440 /etc/sudoers.d/app-radius-vpn
+visudo -cf /etc/sudoers.d/app-radius-vpn >/dev/null
 
 log_ok "FreeRADIUS 3 aktif, terhubung ke MariaDB & auto-reload NAS siap."
 

@@ -14,6 +14,7 @@ use App\Http\Controllers\Radius\StatusController;
 use App\Http\Controllers\Radius\TemplateController;
 use App\Http\Controllers\Radius\UpdateController;
 use App\Http\Controllers\Radius\VoucherController;
+use App\Http\Controllers\Radius\VpnController;
 use Illuminate\Support\Facades\Route;
 
 // Public Mikhmon-compatible Status Endpoint (embeddable iframe & CORS JSON for MikroTik Login Page)
@@ -53,6 +54,22 @@ Route::middleware('auth')->group(function () {
         Route::post('/nas/{router}/test', [NasController::class, 'testApi'])->name('nas.test');
         Route::post('/nas/{router}/configure-mikrotik', [NasController::class, 'configureMikrotik'])->name('nas.configure-mikrotik');
         Route::post('/nas/sync-router/{router}', [NasController::class, 'syncFromRouter'])->name('nas.sync-router');
+
+        // VPN Tunnel Hub (MikroTik CHR Public IP -> Local FreeRADIUS + Branch Routers)
+        Route::get('/vpn', [VpnController::class, 'index'])->name('vpn');
+        Route::post('/vpn/hub', [VpnController::class, 'saveHub'])->name('vpn.hub.save');
+        Route::post('/vpn/hub/sync', [VpnController::class, 'syncHub'])->name('vpn.hub.sync');
+        Route::post('/vpn/vm/connect', [VpnController::class, 'connectVm'])
+            ->middleware('throttle:10,1')
+            ->name('vpn.vm.connect');
+        Route::post('/vpn/vm/disconnect', [VpnController::class, 'disconnectVm'])
+            ->middleware('throttle:10,1')
+            ->name('vpn.vm.disconnect');
+        Route::get('/vpn/vm/status', [VpnController::class, 'vmStatus'])->name('vpn.vm.status');
+        Route::post('/vpn/peers', [VpnController::class, 'storePeer'])->name('vpn.peers.store');
+        Route::post('/vpn/peers/{peer}/sync', [VpnController::class, 'syncPeer'])->name('vpn.peers.sync');
+        Route::get('/vpn/peers/{peer}/script', [VpnController::class, 'peerScript'])->name('vpn.peers.script');
+        Route::delete('/vpn/peers/{peer}', [VpnController::class, 'destroyPeer'])->name('vpn.peers.destroy');
 
         // RADIUS Profiles (radgroupcheck / radgroupreply + Mikrotik-Group Parent Queue)
         Route::get('/profiles', [ProfileController::class, 'index'])->name('profiles');

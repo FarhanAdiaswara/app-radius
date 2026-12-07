@@ -1,0 +1,928 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\AppSetting;
+use App\Models\Radius\Nas;
+use App\Models\Router;
+use App\Models\VpnHub;
+use App\Models\VpnPeer;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Process;
+use Illuminate\Support\Str;
+use RouterOS\Query;
+use RuntimeException;
+use Throwable;
+
+class VpnHubService
+{
+    /**
+     * Generate a cryptographically valid WireGuard X25519 keypair (works on Linux, Windows, with or without sodium/wg).
+     *
+     * @return array{private: string, public: string}
+     */
+    public function generateWireGuardKeypair(): array
+    {
+        // 1. Prefer native PHP libsodium when loaded (Ubuntu/Debian standard)
+        if (function_exists('sodium_crypto_scalarmult_base')) {
+            $privBytes = random_bytes(32);
+            $privBytes[0] = chr(ord($privBytes[0]) & 248);
+            $privBytes[31] = chr((ord($privBytes[31]) & 127) | 64);
+            $pubBytes = sodium_crypto_scalarmult_base($privBytes);
+
+            return [
+                'private' => base64_encode($privBytes),
+                'public' => base64_encode($pubBytes),
+            ];
+        }
+
+        // 2. Use `wg` CLI if available on Linux
+        if (PHP_OS_FAMILY === 'Linux' && is_executable('/usr/bin/wg')) {
+            $gen = Process::timeout(5)->run(['/usr/bin/wg', 'genkey']);
+            $priv = trim($gen->output());
+            if ($gen->successful() && $priv !== '') {
+                $pubRes = Process::timeout(5)->input($priv."\n")->run(['/usr/bin/wg', 'pubkey']);
+                $pub = trim($pubRes->output());
+                if ($pubRes->successful() && $pub !== '') {
+                    return ['private' => $priv, 'public' => $pub];
+                }
+            }
+        }
+
+        // 3. Pure-PHP RFC 7748 Curve25519 scalar multiplication fallback (uses bcmath, works everywhere)
+        $privBytes = random_bytes(32);
+        $privBytes[0] = chr(ord($privBytes[0]) & 248);
+        $privBytes[31] = chr((ord($privBytes[31]) & 127) | 64);
+        $pubBytes = $this->x25519Base($privBytes);
+
+        return [
+            'private' => base64_encode($privBytes),
+            'public' => base64_encode($pubBytes),
+        ];
+    }
+
+    /**
+     * Allocate the next free static IP inside the Hub's VPN subnet (starting at .10).
+     */
+    public function nextAvailableVpnIp(VpnHub $hub): string
+    {
+        $subnetParts = explode('/', (string) $hub->subnet, 2);
+        $netLong = ip2long($subnetParts[0] ?? '10.99.0.0');
+        $prefix = $hub->cidrPrefix();
+
+        if ($netLong === false) {
+            $netLong = ip2long('10.99.0.0');
+            $prefix = 24;
+        }
+
+        $mask = (-1 << (32 - $prefix)) & 0xFFFFFFFF;
+        $network = $netLong & $mask;
+        $broadcast = $network | (~$mask & 0xFFFFFFFF);
+
+        $used = array_flip(array_filter(array_merge(
+            [$hub->hub_vpn_ip, $hub->server_vpn_ip],
+            $hub->peers()->pluck('vpn_ip')->all()
+        )));
+
+        $start = min($network + 10, $broadcast - 1);
+        for ($ip = $start; $ip < $broadcast; $ip++) {
+            $candidate = long2ip($ip);
+            if (! isset($used[$candidate])) {
+                return $candidate;
+            }
+        }
+
+        for ($ip = $network + 3; $ip < $start; $ip++) {
+            $candidate = long2ip($ip);
+            if (! isset($used[$candidate])) {
+                return $candidate;
+            }
+        }
+
+        throw new RuntimeException("Subnet VPN {$hub->subnet} penuh, tidak ada IP kosong tersisa.");
+    }
+
+    /**
+     * Push VPN Hub configuration to the public MikroTik CHR via RouterOS API.
+     * Supports WireGuard (ROS v7) and L2TP/SSTP (ROS v6 & v7) simultaneously.
+     *
+     * @return array{ok: bool, notes: array<int, string>, warnings: array<int, string>, chr_wg_public_key: ?string}
+     */
+    public function setupChrHub(VpnHub $hub): array
+    {
+        $mt = $this->chrMikrotikService($hub);
+        $client = $mt->client();
+
+        $notes = [];
+        $warnings = [];
+        $prefix = $hub->cidrPrefix();
+        $chrWgPubKey = $hub->chr_wg_public_key;
+
+        // 1. Setup WireGuard interface + IP + VM Server peer + UDP firewall (ROS v7)
+        $wgAvailable = false;
+        try {
+            $wgName = trim($hub->wg_interface ?: 'wg-radiusops');
+            $wgPort = (int) ($hub->wg_port ?: 51820);
+
+            $existingWg = $client->query(
+                (new Query('/interface/wireguard/print'))->where('name', $wgName)
+            )->read();
+
+            if (is_array($existingWg) && isset($existingWg['after']['message'])) {
+                throw new RuntimeException($existingWg['after']['message']);
+            }
+
+            if (is_array($existingWg) && count($existingWg) > 0 && ! empty($existingWg[0]['.id'])) {
+                $client->query(
+                    (new Query('/interface/wireguard/set'))
+                        ->equal('.id', $existingWg[0]['.id'])
+                        ->equal('listen-port', (string) $wgPort)
+                        ->equal('disabled', 'no')
+                )->read();
+                $chrWgPubKey = trim((string) ($existingWg[0]['public-key'] ?? $chrWgPubKey));
+            } else {
+                $addWg = $client->query(
+                    (new Query('/interface/wireguard/add'))
+                        ->equal('name', $wgName)
+                        ->equal('listen-port', (string) $wgPort)
+                        ->equal('comment', 'RadiusOps VPN Hub')
+                )->read();
+                if (is_array($addWg) && isset($addWg['after']['message'])) {
+                    throw new RuntimeException($addWg['after']['message']);
+                }
+                $freshWg = $client->query(
+                    (new Query('/interface/wireguard/print'))->where('name', $wgName)
+                )->read();
+                if (is_array($freshWg) && ! empty($freshWg[0]['public-key'])) {
+                    $chrWgPubKey = trim((string) $freshWg[0]['public-key']);
+                }
+            }
+
+            // Ensure IP address on WireGuard interface
+            $hubCidr = "{$hub->hub_vpn_ip}/{$prefix}";
+            $existingAddr = $client->query(
+                (new Query('/ip/address/print'))->where('interface', $wgName)
+            )->read();
+            $hasAddr = false;
+            if (is_array($existingAddr)) {
+                foreach ($existingAddr as $addr) {
+                    if (is_array($addr) && trim((string) ($addr['address'] ?? '')) === $hubCidr) {
+                        $hasAddr = true;
+                        break;
+                    }
+                }
+            }
+            if (! $hasAddr) {
+                $client->query(
+                    (new Query('/ip/address/add'))
+                        ->equal('address', $hubCidr)
+                        ->equal('interface', $wgName)
+                        ->equal('comment', 'RadiusOps VPN Hub Gateway')
+                )->read();
+            }
+
+            // Ensure VM Server WireGuard peer exists on CHR
+            if (! empty($hub->server_wg_public_key)) {
+                $this->upsertChrWireGuardPeer(
+                    client: $client,
+                    wgInterface: $wgName,
+                    publicKey: (string) $hub->server_wg_public_key,
+                    allowedAddress: "{$hub->server_vpn_ip}/32",
+                    comment: 'RadiusOps-VM-Server',
+                );
+            }
+
+            // Ensure UDP firewall rule allows WireGuard port
+            $fwRules = $client->query(
+                (new Query('/ip/firewall/filter/print'))->where('comment', 'RadiusOps-VPN-WG')
+            )->read();
+            if (! is_array($fwRules) || count($fwRules) === 0 || empty($fwRules[0]['.id'])) {
+                $addFw = (new Query('/ip/firewall/filter/add'))
+                    ->equal('chain', 'input')
+                    ->equal('protocol', 'udp')
+                    ->equal('dst-port', (string) $wgPort)
+                    ->equal('action', 'accept')
+                    ->equal('comment', 'RadiusOps-VPN-WG');
+                $allFw = $client->query(new Query('/ip/firewall/filter/print'))->read();
+                if (is_array($allFw) && ! empty($allFw[0]['.id'])) {
+                    $addFw->equal('place-before', $allFw[0]['.id']);
+                }
+                $client->query($addFw)->read();
+            }
+
+            $wgAvailable = true;
+            $notes[] = "WireGuard '{$wgName}' (UDP {$wgPort}, Gateway {$hubCidr}) aktif di CHR";
+        } catch (Throwable $e) {
+            if ($hub->vm_protocol === 'wireguard') {
+                $warnings[] = 'WireGuard di CHR tidak tersedia / gagal (pastikan CHR RouterOS v7): '.$e->getMessage();
+            }
+        }
+
+        // 2. Setup PPP Profile + L2TP Server + SSTP Server (works on BOTH ROS v6 & v7!)
+        try {
+            $pppProfile = trim($hub->ppp_profile ?: 'vpn-radiusops');
+            $existingProf = $client->query(
+                (new Query('/ppp/profile/print'))->where('name', $pppProfile)
+            )->read();
+
+            if (is_array($existingProf) && count($existingProf) > 0 && ! empty($existingProf[0]['.id'])) {
+                $client->query(
+                    (new Query('/ppp/profile/set'))
+                        ->equal('.id', $existingProf[0]['.id'])
+                        ->equal('local-address', $hub->hub_vpn_ip)
+                )->read();
+            } else {
+                $client->query(
+                    (new Query('/ppp/profile/add'))
+                        ->equal('name', $pppProfile)
+                        ->equal('local-address', $hub->hub_vpn_ip)
+                )->read();
+            }
+
+            // Enable L2TP server
+            try {
+                $l2tpQuery = (new Query('/interface/l2tp-server/server/set'))
+                    ->equal('enabled', 'yes')
+                    ->equal('default-profile', $pppProfile);
+                $ipsec = trim((string) ($hub->l2tp_ipsec_secret ?? ''));
+                if ($ipsec !== '') {
+                    $l2tpQuery->equal('use-ipsec', 'yes')->equal('ipsec-secret', $ipsec);
+                } else {
+                    $l2tpQuery->equal('use-ipsec', 'no');
+                }
+                $client->query($l2tpQuery)->read();
+                $notes[] = 'L2TP Server aktif di CHR';
+            } catch (Throwable $e) {
+                $warnings[] = 'L2TP Server di CHR gagal diaktifkan: '.$e->getMessage();
+            }
+
+            // Enable SSTP server (requires certificate on some builds, non-fatal if absent)
+            try {
+                $client->query(
+                    (new Query('/interface/sstp-server/server/set'))
+                        ->equal('enabled', 'yes')
+                        ->equal('default-profile', $pppProfile)
+                )->read();
+                $notes[] = 'SSTP Server aktif di CHR';
+            } catch (Throwable) {
+                // Non-fatal if SSTP cert not yet configured on CHR
+            }
+
+            // Create VM Server PPP secret when VM connects via SSTP or L2TP
+            if (in_array($hub->vm_protocol, ['sstp', 'l2tp'], true) && ! empty($hub->server_ppp_username)) {
+                $this->upsertChrPppSecret(
+                    client: $client,
+                    username: (string) $hub->server_ppp_username,
+                    password: (string) $hub->server_ppp_password,
+                    service: $hub->vm_protocol,
+                    profile: $pppProfile,
+                    localAddress: $hub->hub_vpn_ip,
+                    remoteAddress: $hub->server_vpn_ip,
+                    comment: 'RadiusOps-VM-Server',
+                );
+                $notes[] = "PPP Secret VM ({$hub->server_ppp_username} → {$hub->server_vpn_ip}) siap di CHR";
+            }
+        } catch (Throwable $e) {
+            $warnings[] = 'Konfigurasi PPP/L2TP/SSTP di CHR gagal: '.$e->getMessage();
+        }
+
+        $hub->update([
+            'chr_wg_public_key' => $chrWgPubKey ?: $hub->chr_wg_public_key,
+            'chr_synced_at' => now(),
+            'last_error' => ! empty($warnings) ? implode('; ', $warnings) : null,
+        ]);
+
+        // Re-sync existing active peers if any
+        foreach ($hub->peers()->where('is_active', true)->get() as $peer) {
+            try {
+                $this->syncPeerToChr($hub->fresh(), $peer);
+            } catch (Throwable) {
+                // Non-fatal during hub init
+            }
+        }
+
+        return [
+            'ok' => $wgAvailable || ! empty($notes),
+            'notes' => $notes,
+            'warnings' => $warnings,
+            'chr_wg_public_key' => $chrWgPubKey,
+        ];
+    }
+
+    /**
+     * Push a single branch router peer (WireGuard or L2TP/SSTP) to the CHR Hub via RouterOS API.
+     */
+    public function syncPeerToChr(VpnHub $hub, VpnPeer $peer): void
+    {
+        $client = $this->chrMikrotikService($hub)->client();
+        $comment = 'RadiusOps-Peer-'.Str::slug($peer->name, '-').'-#'.$peer->id;
+
+        if ($peer->protocol === 'wireguard') {
+            if (empty($peer->wg_public_key)) {
+                throw new RuntimeException('Public key WireGuard peer kosong.');
+            }
+            $this->upsertChrWireGuardPeer(
+                client: $client,
+                wgInterface: trim($hub->wg_interface ?: 'wg-radiusops'),
+                publicKey: (string) $peer->wg_public_key,
+                allowedAddress: "{$peer->vpn_ip}/32",
+                comment: $comment,
+            );
+        } else {
+            $this->upsertChrPppSecret(
+                client: $client,
+                username: (string) $peer->ppp_username,
+                password: (string) $peer->ppp_password,
+                service: in_array($peer->protocol, ['l2tp', 'sstp'], true) ? $peer->protocol : 'any',
+                profile: trim($hub->ppp_profile ?: 'vpn-radiusops'),
+                localAddress: $hub->hub_vpn_ip,
+                remoteAddress: $peer->vpn_ip,
+                comment: $comment,
+            );
+        }
+
+        $peer->update(['synced_to_chr' => true]);
+    }
+
+    /**
+     * Remove a branch peer from CHR when deleted from panel.
+     */
+    public function removePeerFromChr(VpnHub $hub, VpnPeer $peer): void
+    {
+        $client = $this->chrMikrotikService($hub)->client();
+
+        if ($peer->protocol === 'wireguard') {
+            $peers = $client->query(new Query('/interface/wireguard/peers/print'))->read();
+            if (is_array($peers)) {
+                foreach ($peers as $row) {
+                    if (! is_array($row) || empty($row['.id'])) {
+                        continue;
+                    }
+                    $sameKey = ! empty($peer->wg_public_key) && trim((string) ($row['public-key'] ?? '')) === trim((string) $peer->wg_public_key);
+                    $sameAllowed = trim((string) ($row['allowed-address'] ?? '')) === "{$peer->vpn_ip}/32";
+                    if ($sameKey || $sameAllowed) {
+                        $client->query((new Query('/interface/wireguard/peers/remove'))->equal('.id', $row['.id']))->read();
+                    }
+                }
+            }
+        } else {
+            $secrets = $client->query(
+                (new Query('/ppp/secret/print'))->where('name', (string) $peer->ppp_username)
+            )->read();
+            if (is_array($secrets)) {
+                foreach ($secrets as $row) {
+                    if (is_array($row) && ! empty($row['.id'])) {
+                        $client->query((new Query('/ppp/secret/remove'))->equal('.id', $row['.id']))->read();
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Automatically register/update the branch router inside `routers` and FreeRADIUS `nas` table using its static VPN IP.
+     */
+    public function registerPeerAsRouterAndNas(VpnHub $hub, VpnPeer $peer): Router
+    {
+        $router = $peer->router;
+
+        $payload = [
+            'name' => $peer->name,
+            'host' => $peer->vpn_ip,
+            'port' => (int) ($peer->api_port ?: 8728),
+            'username' => trim((string) ($peer->api_username ?: 'admin')),
+            'timeout' => 5,
+            'use_ssl' => (int) ($peer->api_port ?: 8728) === 8729,
+            'radius_secret' => (string) ($peer->radius_secret ?: 'radiusops-vpn'),
+            'coa_port' => (int) ($peer->coa_port ?: 3799),
+            'service_type' => $peer->service_type ?: 'both',
+            'description' => trim("Via VPN Hub {$hub->name} ({$peer->protocol}) ".($peer->notes ?? '')),
+            'is_active' => (bool) $peer->is_active,
+            'configure_mikrotik_radius' => true,
+            'radius_server_ip' => $hub->server_vpn_ip,
+        ];
+
+        if (! empty($peer->api_password)) {
+            $payload['password'] = (string) $peer->api_password;
+        } elseif (! $router) {
+            $payload['password'] = '';
+        }
+
+        if ($router) {
+            $oldHost = $router->host;
+            $router->update($payload);
+            if ($oldHost !== $peer->vpn_ip) {
+                try {
+                    Nas::query()->where('nasname', $oldHost)->delete();
+                } catch (Throwable) {
+                }
+            }
+        } else {
+            $router = Router::updateOrCreate(['host' => $peer->vpn_ip], $payload);
+            $peer->update(['router_id' => $router->id]);
+        }
+
+        try {
+            $shortname = substr(preg_replace('/[^A-Za-z0-9_-]/', '-', $peer->name) ?: $peer->vpn_ip, 0, 32);
+            Nas::updateOrCreate(
+                ['nasname' => $peer->vpn_ip],
+                [
+                    'shortname' => $shortname,
+                    'type' => 'other',
+                    'ports' => (int) ($peer->coa_port ?: 3799),
+                    'secret' => (string) ($peer->radius_secret ?: 'radiusops-vpn'),
+                    'description' => "VPN Branch {$peer->name}",
+                ]
+            );
+            $this->reloadFreeRadius();
+        } catch (Throwable) {
+            // Non-fatal if RADIUS DB offline
+        }
+
+        Cache::forget('radiusops:nas:index_payload');
+        Cache::forget('radiusops:dashboard:summary');
+        AppSetting::setValue('radius_server_ip', $hub->server_vpn_ip);
+
+        return $router;
+    }
+
+    /**
+     * Generate a clean, copy-pasteable RouterOS terminal script for a branch MikroTik router.
+     */
+    public function generateBranchScript(VpnHub $hub, VpnPeer $peer): string
+    {
+        $prefix = $hub->cidrPrefix();
+        $serviceValue = match ($peer->service_type) {
+            'hotspot' => 'hotspot',
+            'pppoe' => 'ppp',
+            default => 'hotspot,ppp',
+        };
+        $secret = addcslashes((string) $peer->radius_secret, '"\\$');
+        $coaPort = (int) ($peer->coa_port ?: 3799);
+        $serverIp = $hub->server_vpn_ip;
+        $peerIp = $peer->vpn_ip;
+        $pubHost = $hub->public_host;
+        $subnet = $hub->subnet;
+
+        $lines = [
+            "# ======================================================================",
+            "# RadiusOps VPN Client + FreeRADIUS Auto-Setup",
+            "# Router Cabang : {$peer->name} ({$peerIp})",
+            "# Protokol      : ".strtoupper($peer->protocol),
+            "# VPN Hub CHR   : {$pubHost}  |  RADIUS Server VPN IP: {$serverIp}",
+            "# ======================================================================",
+            '',
+        ];
+
+        if ($peer->protocol === 'wireguard') {
+            $wgIf = trim($hub->wg_interface ?: 'wg-radiusops');
+            $wgPort = (int) ($hub->wg_port ?: 51820);
+            $privKey = (string) ($peer->wg_private_key ?? '<PRIVATE_KEY>');
+            $chrPubKey = (string) ($hub->chr_wg_public_key ?: '<PUBLIC_KEY_CHR_JALANKAN_SETUP_HUB_DULU>');
+
+            $lines = array_merge($lines, [
+                '# 1. Setup WireGuard Client ke CHR (khusus RouterOS v7)',
+                "/interface wireguard remove [find name=\"{$wgIf}\"]",
+                "/interface wireguard add name=\"{$wgIf}\" private-key=\"{$privKey}\" comment=\"RadiusOps VPN\"",
+                "/ip address remove [find interface=\"{$wgIf}\"]",
+                "/ip address add address={$peerIp}/{$prefix} interface=\"{$wgIf}\" comment=\"RadiusOps VPN IP\"",
+                "/interface wireguard peers add interface=\"{$wgIf}\" public-key=\"{$chrPubKey}\" endpoint-address={$pubHost} endpoint-port={$wgPort} allowed-address={$subnet} persistent-keepalive=25s comment=\"RadiusOps CHR Hub\"",
+                '',
+            ]);
+        } elseif ($peer->protocol === 'l2tp') {
+            $ifName = 'l2tp-radiusops';
+            $u = addcslashes((string) $peer->ppp_username, '"\\$');
+            $p = addcslashes((string) $peer->ppp_password, '"\\$');
+            $ipsec = trim((string) ($hub->l2tp_ipsec_secret ?? ''));
+            $ipsecPart = $ipsec !== ''
+                ? ' use-ipsec=yes ipsec-secret="'.addcslashes($ipsec, '"\\$').'"'
+                : ' use-ipsec=no';
+
+            $lines = array_merge($lines, [
+                '# 1. Setup L2TP Client ke CHR (RouterOS v6 & v7)',
+                "/interface l2tp-client remove [find name=\"{$ifName}\"]",
+                "/interface l2tp-client add name=\"{$ifName}\" connect-to={$pubHost} user=\"{$u}\" password=\"{$p}\"{$ipsecPart} add-default-route=no disabled=no comment=\"RadiusOps VPN\"",
+                "/ip route remove [find comment=\"RadiusOps-VPN-Route\"]",
+                "/ip route add dst-address={$subnet} gateway=\"{$ifName}\" comment=\"RadiusOps-VPN-Route\"",
+                '',
+            ]);
+        } else {
+            $ifName = 'sstp-radiusops';
+            $u = addcslashes((string) $peer->ppp_username, '"\\$');
+            $p = addcslashes((string) $peer->ppp_password, '"\\$');
+
+            $lines = array_merge($lines, [
+                '# 1. Setup SSTP Client ke CHR (RouterOS v6 & v7)',
+                "/interface sstp-client remove [find name=\"{$ifName}\"]",
+                "/interface sstp-client add name=\"{$ifName}\" connect-to={$pubHost} user=\"{$u}\" password=\"{$p}\" verify-server-certificate=no add-default-route=no disabled=no comment=\"RadiusOps VPN\"",
+                "/ip route remove [find comment=\"RadiusOps-VPN-Route\"]",
+                "/ip route add dst-address={$subnet} gateway=\"{$ifName}\" comment=\"RadiusOps-VPN-Route\"",
+                '',
+            ]);
+        }
+
+        // Common RADIUS section with src-address set to static VPN IP so FreeRADIUS `nas` matches 100%!
+        $lines = array_merge($lines, [
+            '# 2. Konfigurasi FreeRADIUS lewat Tunnel VPN (ditempatkan di urutan paling atas)',
+            "/radius remove [find comment=\"RadiusOps Auto-Config\"]",
+            "/radius remove [find address={$serverIp}]",
+            "/radius add service={$serviceValue} address={$serverIp} src-address={$peerIp} secret=\"{$secret}\" authentication-port=1812 accounting-port=1813 timeout=3000ms comment=\"RadiusOps Auto-Config\" place-before=0",
+            "/radius incoming set accept=yes port={$coaPort}",
+            '',
+            '# 3. Aktifkan use-radius sesuai layanan router ini',
+        ]);
+
+        if (in_array($peer->service_type, ['hotspot', 'both'], true)) {
+            $lines[] = '/ip hotspot profile set [find name!="default"] use-radius=yes';
+        } else {
+            $lines[] = '/ip hotspot profile set [find name!="default"] use-radius=no';
+        }
+
+        if (in_array($peer->service_type, ['pppoe', 'both'], true)) {
+            $lines[] = '/ppp aaa set use-radius=yes accounting=yes';
+        } else {
+            $lines[] = '/ppp aaa set use-radius=no';
+        }
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * Connect this RadiusOps Ubuntu/Debian VM to the CHR VPN Hub via vpn-tunnel.sh.
+     *
+     * @return array<string, mixed>
+     */
+    public function connectVmToHub(VpnHub $hub): array
+    {
+        if (PHP_OS_FAMILY !== 'Linux') {
+            return [
+                'ok' => false,
+                'message' => 'Auto-connect VPN di VM hanya tersedia di server Linux (Ubuntu/Debian).',
+            ];
+        }
+
+        if ($hub->vm_protocol === 'wireguard' && (empty($hub->chr_wg_public_key) || empty($hub->server_wg_private_key))) {
+            return [
+                'ok' => false,
+                'message' => 'Public key WireGuard CHR belum tersedia. Klik "Sync ke CHR" terlebih dahulu.',
+            ];
+        }
+
+        if (! $this->canManageVmVpn()) {
+            return [
+                'ok' => false,
+                'message' => 'Izin sudoers VPN belum aktif di VM ini. Jalankan perintah aktivasi sudoers sekali di SSH, lalu klik Hubungkan VPN VM.',
+            ];
+        }
+
+        $tmpFile = storage_path('app/vpn-apply-'.Str::random(12).'.json');
+        @mkdir(dirname($tmpFile), 0775, true);
+
+        $cfg = [
+            'vm_protocol' => $hub->vm_protocol,
+            'public_host' => $hub->public_host,
+            'subnet' => $hub->subnet,
+            'hub_vpn_ip' => $hub->hub_vpn_ip,
+            'server_vpn_ip' => $hub->server_vpn_ip,
+            'cidr_prefix' => $hub->cidrPrefix(),
+            'wg_interface' => $hub->wg_interface ?: 'wg-radiusops',
+            'wg_port' => (int) ($hub->wg_port ?: 51820),
+            'chr_wg_public_key' => $hub->chr_wg_public_key,
+            'server_wg_private_key' => $hub->server_wg_private_key,
+            'server_ppp_username' => $hub->server_ppp_username,
+            'server_ppp_password' => $hub->server_ppp_password,
+            'l2tp_ipsec_secret' => $hub->l2tp_ipsec_secret,
+        ];
+
+        file_put_contents($tmpFile, json_encode($cfg, JSON_UNESCAPED_SLASHES));
+        @chmod($tmpFile, 0640);
+
+        $bash = is_executable('/usr/bin/bash') ? '/usr/bin/bash' : '/bin/bash';
+        $script = base_path('vpn-tunnel.sh');
+
+        try {
+            $res = Process::timeout(60)->run(['sudo', '-n', $bash, $script, 'apply', $tmpFile]);
+            @unlink($tmpFile);
+
+            $decoded = json_decode(trim($res->output()), true);
+            if ($res->successful() && is_array($decoded) && ! empty($decoded['ok'])) {
+                $hub->update(['vm_connected_at' => now(), 'last_error' => null]);
+
+                return $decoded;
+            }
+
+            $err = is_array($decoded) && ! empty($decoded['message'])
+                ? (string) $decoded['message']
+                : trim($res->errorOutput() ?: $res->output() ?: 'Gagal mengaktifkan tunnel VPN di VM.');
+
+            return ['ok' => false, 'message' => $err];
+        } catch (Throwable $e) {
+            @unlink($tmpFile);
+
+            return ['ok' => false, 'message' => $e->getMessage()];
+        }
+    }
+
+    /**
+     * Disconnect VM VPN tunnel cleanly.
+     *
+     * @return array{ok: bool, message: string}
+     */
+    public function disconnectVm(?VpnHub $hub): array
+    {
+        if (PHP_OS_FAMILY !== 'Linux' || ! $this->canManageVmVpn()) {
+            return ['ok' => false, 'message' => 'Auto-manage VPN hanya tersedia di server Linux dengan sudoers aktif.'];
+        }
+
+        $bash = is_executable('/usr/bin/bash') ? '/usr/bin/bash' : '/bin/bash';
+        $script = base_path('vpn-tunnel.sh');
+        $iface = $hub?->wg_interface ?: 'wg-radiusops';
+
+        $res = Process::timeout(15)->run(['sudo', '-n', $bash, $script, 'disconnect', $iface]);
+        if ($hub) {
+            $hub->update(['vm_connected_at' => null]);
+        }
+
+        $decoded = json_decode(trim($res->output()), true);
+
+        return [
+            'ok' => $res->successful(),
+            'message' => is_array($decoded) && ! empty($decoded['message'])
+                ? (string) $decoded['message']
+                : 'Tunnel VPN di VM diputus.',
+        ];
+    }
+
+    /**
+     * Check live tunnel status on the VM (interface IP, ping to CHR hub, handshake).
+     *
+     * @return array<string, mixed>
+     */
+    public function getVmStatus(?VpnHub $hub): array
+    {
+        $default = [
+            'connected' => false,
+            'local_ip' => null,
+            'ping_ms' => null,
+            'last_handshake' => null,
+            'rx_bytes' => 0,
+            'tx_bytes' => 0,
+        ];
+
+        if (! $hub || PHP_OS_FAMILY !== 'Linux' || app()->runningUnitTests()) {
+            return $default;
+        }
+
+        $script = base_path('vpn-tunnel.sh');
+        if (! is_file($script)) {
+            return $default;
+        }
+
+        $bash = is_executable('/usr/bin/bash') ? '/usr/bin/bash' : '/bin/bash';
+        $iface = $hub->wg_interface ?: 'wg-radiusops';
+
+        try {
+            $cmd = $this->canManageVmVpn()
+                ? ['sudo', '-n', $bash, $script, 'status', $iface, (string) $hub->hub_vpn_ip, (string) $hub->vm_protocol]
+                : [$bash, $script, 'status', $iface, (string) $hub->hub_vpn_ip, (string) $hub->vm_protocol];
+
+            $res = Process::timeout(6)->run($cmd);
+            $decoded = json_decode(trim($res->output()), true);
+            if ($res->successful() && is_array($decoded)) {
+                return array_merge($default, $decoded);
+            }
+        } catch (Throwable) {
+            // Non-fatal
+        }
+
+        return $default;
+    }
+
+    public function canManageVmVpn(): bool
+    {
+        if (PHP_OS_FAMILY !== 'Linux' || app()->runningUnitTests()) {
+            return false;
+        }
+
+        $script = base_path('vpn-tunnel.sh');
+        if (! is_file($script)) {
+            return false;
+        }
+
+        try {
+            $list = Process::timeout(3)->run(['sudo', '-n', '-l']);
+            if ($list->successful() && str_contains($list->output(), $script)) {
+                return true;
+            }
+        } catch (Throwable) {
+        }
+
+        return false;
+    }
+
+    private function chrMikrotikService(VpnHub $hub): MikrotikService
+    {
+        return new MikrotikService(
+            host: $hub->public_host,
+            username: $hub->api_username,
+            password: (string) $hub->api_password,
+            port: (int) ($hub->api_port ?: 8728),
+            timeout: 6,
+            ssl: (bool) $hub->api_use_ssl || (int) $hub->api_port === 8729,
+        );
+    }
+
+    private function upsertChrWireGuardPeer(
+        \RouterOS\Client $client,
+        string $wgInterface,
+        string $publicKey,
+        string $allowedAddress,
+        string $comment,
+    ): void {
+        $existing = $client->query(
+            (new Query('/interface/wireguard/peers/print'))->where('interface', $wgInterface)
+        )->read();
+
+        $matchId = null;
+        if (is_array($existing)) {
+            foreach ($existing as $row) {
+                if (! is_array($row) || empty($row['.id'])) {
+                    continue;
+                }
+                if (
+                    trim((string) ($row['public-key'] ?? '')) === trim($publicKey)
+                    || trim((string) ($row['allowed-address'] ?? '')) === trim($allowedAddress)
+                    || trim((string) ($row['comment'] ?? '')) === trim($comment)
+                ) {
+                    $matchId = $row['.id'];
+                    break;
+                }
+            }
+        }
+
+        if ($matchId !== null) {
+            $res = $client->query(
+                (new Query('/interface/wireguard/peers/set'))
+                    ->equal('.id', $matchId)
+                    ->equal('public-key', trim($publicKey))
+                    ->equal('allowed-address', trim($allowedAddress))
+                    ->equal('comment', $comment)
+                    ->equal('disabled', 'no')
+            )->read();
+        } else {
+            $res = $client->query(
+                (new Query('/interface/wireguard/peers/add'))
+                    ->equal('interface', $wgInterface)
+                    ->equal('public-key', trim($publicKey))
+                    ->equal('allowed-address', trim($allowedAddress))
+                    ->equal('comment', $comment)
+            )->read();
+        }
+
+        if (is_array($res) && isset($res['after']['message'])) {
+            throw new RuntimeException('CHR WireGuard Peer error: '.$res['after']['message']);
+        }
+    }
+
+    private function upsertChrPppSecret(
+        \RouterOS\Client $client,
+        string $username,
+        string $password,
+        string $service,
+        string $profile,
+        string $localAddress,
+        string $remoteAddress,
+        string $comment,
+    ): void {
+        $existing = $client->query(
+            (new Query('/ppp/secret/print'))->where('name', $username)
+        )->read();
+
+        if (is_array($existing) && count($existing) > 0 && ! empty($existing[0]['.id'])) {
+            $res = $client->query(
+                (new Query('/ppp/secret/set'))
+                    ->equal('.id', $existing[0]['.id'])
+                    ->equal('password', $password)
+                    ->equal('service', $service)
+                    ->equal('profile', $profile)
+                    ->equal('local-address', $localAddress)
+                    ->equal('remote-address', $remoteAddress)
+                    ->equal('comment', $comment)
+                    ->equal('disabled', 'no')
+            )->read();
+        } else {
+            $res = $client->query(
+                (new Query('/ppp/secret/add'))
+                    ->equal('name', $username)
+                    ->equal('password', $password)
+                    ->equal('service', $service)
+                    ->equal('profile', $profile)
+                    ->equal('local-address', $localAddress)
+                    ->equal('remote-address', $remoteAddress)
+                    ->equal('comment', $comment)
+            )->read();
+        }
+
+        if (is_array($res) && isset($res['after']['message'])) {
+            throw new RuntimeException('CHR PPP Secret error: '.$res['after']['message']);
+        }
+    }
+
+    private function reloadFreeRadius(): void
+    {
+        if (PHP_OS_FAMILY !== 'Linux' || app()->runningUnitTests() || ! config('services.freeradius.auto_reload', false)) {
+            return;
+        }
+        $systemctl = is_executable('/usr/bin/systemctl') ? '/usr/bin/systemctl' : '/bin/systemctl';
+        try {
+            Process::timeout(5)->run(['sudo', '-n', $systemctl, 'restart', 'freeradius']);
+        } catch (Throwable) {
+        }
+    }
+
+    /**
+     * Pure-PHP RFC 7748 X25519 scalar multiplication with basepoint u = 9 (fallback when libsodium is unavailable).
+     */
+    private function x25519Base(string $scalarBytes): string
+    {
+        $p = '57896044618658097711785492504343953926634992332820282019728792003956564819949'; // 2^255 - 19
+        $a24 = '121665';
+
+        $mod = static function (string $n) use ($p): string {
+            $r = bcmod($n, $p);
+
+            return str_starts_with($r, '-') ? bcadd($r, $p) : $r;
+        };
+
+        $add = static fn (string $a, string $b): string => $mod(bcadd($a, $b));
+        $sub = static fn (string $a, string $b): string => $mod(bcsub($a, $b));
+        $mul = static fn (string $a, string $b): string => $mod(bcmul($a, $b));
+
+        // Decode little-endian 32-byte scalar
+        $k = '0';
+        for ($i = 31; $i >= 0; $i--) {
+            $k = bcadd(bcmul($k, '256'), (string) ord($scalarBytes[$i]));
+        }
+
+        $x1 = '9';
+        $x2 = '1';
+        $z2 = '0';
+        $x3 = $x1;
+        $z3 = '1';
+        $swap = 0;
+
+        for ($t = 254; $t >= 0; $t--) {
+            $byteIdx = intdiv($t, 8);
+            $bitIdx = $t % 8;
+            $kt = (ord($scalarBytes[$byteIdx]) >> $bitIdx) & 1;
+            $swap ^= $kt;
+            if ($swap) {
+                [$x2, $x3] = [$x3, $x2];
+                [$z2, $z3] = [$z3, $z2];
+            }
+            $swap = $kt;
+
+            $A = $add($x2, $z2);
+            $AA = $mul($A, $A);
+            $B = $sub($x2, $z2);
+            $BB = $mul($B, $B);
+            $E = $sub($AA, $BB);
+            $C = $add($x3, $z3);
+            $D = $sub($x3, $z3);
+            $DA = $mul($D, $A);
+            $CB = $mul($C, $B);
+            $x3 = $mul($add($DA, $CB), $add($DA, $CB));
+            $z3 = $mul($x1, $mul($sub($DA, $CB), $sub($DA, $CB)));
+            $x2 = $mul($AA, $BB);
+            $z2 = $mul($E, $add($AA, $mul($a24, $E)));
+        }
+
+        if ($swap) {
+            [$x2, $x3] = [$x3, $x2];
+            [$z2, $z3] = [$z3, $z2];
+        }
+
+        // Modular inverse z2^(p-2) mod p via binary exponentiation
+        $inv = '1';
+        $base = $z2;
+        $exp = bcsub($p, '2');
+        while (bccomp($exp, '0') > 0) {
+            if (bcmod($exp, '2') === '1') {
+                $inv = $mul($inv, $base);
+            }
+            $base = $mul($base, $base);
+            $exp = bcdiv($exp, '2', 0);
+        }
+
+        $u = $mul($x2, $inv);
+
+        // Encode u as 32-byte little-endian
+        $out = '';
+        for ($i = 0; $i < 32; $i++) {
+            $out .= chr((int) bcmod($u, '256'));
+            $u = bcdiv($u, '256', 0);
+        }
+
+        return $out;
+    }
+}

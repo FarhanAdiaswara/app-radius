@@ -248,6 +248,84 @@ class MikrotikService
     }
 
     /**
+     * Retrieve Hotspot Users from RouterOS (/ip/hotspot/user/print) for importing into RadiusOps.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function getHotspotUsers(): array
+    {
+        $rows = $this->client()->query(new Query('/ip/hotspot/user/print'))->read();
+        if (! is_array($rows)) {
+            return [];
+        }
+
+        $users = [];
+        foreach ($rows as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            $name = trim((string) ($row['name'] ?? ''));
+            // Skip RouterOS built-in default-trial / empty placeholder rows
+            if ($name === '' || $name === 'default-trial') {
+                continue;
+            }
+
+            $uptime = trim((string) ($row['uptime'] ?? '0s'));
+            $bytesIn = (int) ($row['bytes-in'] ?? 0);
+            $bytesOut = (int) ($row['bytes-out'] ?? 0);
+
+            $users[] = [
+                'id' => (string) ($row['.id'] ?? ''),
+                'username' => $name,
+                'password' => (string) ($row['password'] ?? ''),
+                'profile' => trim((string) ($row['profile'] ?? 'default')) ?: 'default',
+                'comment' => trim((string) ($row['comment'] ?? '')),
+                'limit_uptime' => isset($row['limit-uptime']) ? trim((string) $row['limit-uptime']) : null,
+                'limit_bytes_total' => isset($row['limit-bytes-total']) ? trim((string) $row['limit-bytes-total']) : null,
+                'server' => trim((string) ($row['server'] ?? 'all')) ?: 'all',
+                'disabled' => ($row['disabled'] ?? 'false') === 'true',
+                'uptime' => $uptime,
+                'bytes_in' => $bytesIn,
+                'bytes_out' => $bytesOut,
+                'is_used' => ($uptime !== '' && $uptime !== '0s') || ($bytesIn + $bytesOut) > 0,
+            ];
+        }
+
+        return $users;
+    }
+
+    /**
+     * Remove local Hotspot Users from RouterOS (/ip/hotspot/user/remove) by .id list.
+     *
+     * @param  array<int, string>  $ids
+     */
+    public function removeHotspotUsers(array $ids): int
+    {
+        $cleanIds = array_values(array_unique(array_filter(array_map(static fn ($v) => trim((string) $v), $ids))));
+        if (empty($cleanIds)) {
+            return 0;
+        }
+
+        $client = $this->client();
+        $removed = 0;
+
+        foreach ($cleanIds as $id) {
+            try {
+                $res = $client->query(
+                    (new Query('/ip/hotspot/user/remove'))->equal('.id', $id)
+                )->read();
+                if (! (is_array($res) && isset($res['after']['message']))) {
+                    $removed++;
+                }
+            } catch (Throwable) {
+                // Non-fatal per user
+            }
+        }
+
+        return $removed;
+    }
+
+    /**
      * Retrieve Hotspot User Profiles from RouterOS for Mikrotik-Group (Parent Queue) selection.
      *
      * @return array<int, array<string, mixed>>

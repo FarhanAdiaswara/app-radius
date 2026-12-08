@@ -1,5 +1,12 @@
 # Changelog — RadiusOps (app-radius)
 
+## [1.8.0] - 2026-12-08
+### Fitur Baru
+- **Import User Hotspot dari MikroTik** di halaman **Users Hotspot / Voucher** (`/radius/users`): tarik daftar `/ip/hotspot/user` langsung dari Router MikroTik via API, lengkap dengan filter Profile/Comment MikroTik, deteksi duplikat & status terpakai, pilih satuan/massal hingga 500 user, mapping ke Profile Hotspot RadiusOps, sync otomatis ke FreeRADIUS, serta opsi migrasi penuh (hapus user lokal di MikroTik setelah berhasil diimpor).
+- **Bagikan ke WhatsApp** untuk **voucher satuan** (tombol langsung di setiap baris & modal QR Code) maupun **batch voucher** (hingga 50 voucher belum terpakai sekaligus untuk reseller/pelanggan), lengkap dengan auto-format nomor `08xx → 628xx`, preview pesan siap edit, opsi link login otomatis & harga, tombol **Salin Pesan**, serta **Kirim via WhatsApp**.
+### Perbaikan
+- Perbaikan tampilan dropdown **Semua Profile PPPoE** (`AppSelect` & `PppoeUsers.vue`) agar badge *rate-limit* panjang tidak mengimpit nama profil.
+
 ## [1.7.1] - 2026-12-08
 ### Perbaikan
 - **Perbaikan Error Restore Backup (`AppSetting::flushCache()`)**: Mengubah pemanggilan di `BackupRestoreService` menjadi `AppSetting::forgetCache()` (plus menambahkan alias `flushCache()` di model `AppSetting`) dan memperketat assertion `BackupRestoreTest`.

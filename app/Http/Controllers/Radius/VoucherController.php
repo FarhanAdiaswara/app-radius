@@ -20,6 +20,7 @@ use App\Services\TemplateSanitizer;
 use App\Services\VoucherRenderer;
 use Carbon\Carbon;
 use Illuminate\Contracts\View\View;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -841,6 +842,235 @@ class VoucherController extends Controller
         return redirect()
             ->route('radius.users', $batch ? ['batch' => $batch] : [])
             ->with('success', "{$synced} user berhasil disinkronkan ke FreeRADIUS.");
+    }
+
+    /**
+     * Fetch Hotspot users directly from a MikroTik router (/ip/hotspot/user/print) for preview before importing.
+     */
+    public function previewMikrotikImport(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'router_id' => ['required', 'integer', 'exists:routers,id'],
+        ]);
+
+        $router = Router::query()->findOrFail($validated['router_id']);
+
+        try {
+            $mtUsers = MikrotikService::fromRouter($router, maxTimeout: 8)->getHotspotUsers();
+        } catch (Throwable $e) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'Gagal membaca user Hotspot dari MikroTik: '.$e->getMessage(),
+                'users' => [],
+            ], 422);
+        }
+
+        // Cross-check existing usernames in vouchers & pppoe_users (case-insensitive)
+        $existingMap = [];
+        foreach (Voucher::query()->pluck('username')->all() as $u) {
+            $existingMap[strtolower((string) $u)] = true;
+        }
+        foreach (PppoeUser::query()->pluck('username')->all() as $u) {
+            $existingMap[strtolower((string) $u)] = true;
+        }
+
+        $profilesSet = [];
+        $commentsSet = [];
+        $enriched = [];
+
+        foreach ($mtUsers as $u) {
+            $uname = (string) ($u['username'] ?? '');
+            $prof = (string) ($u['profile'] ?? 'default');
+            $comm = (string) ($u['comment'] ?? '');
+            $profilesSet[$prof] = true;
+            if ($comm !== '') {
+                $commentsSet[$comm] = true;
+            }
+
+            $enriched[] = [
+                ...$u,
+                'already_exists' => isset($existingMap[strtolower($uname)]),
+            ];
+        }
+
+        ksort($profilesSet);
+        ksort($commentsSet);
+
+        return response()->json([
+            'ok' => true,
+            'router' => [
+                'id' => $router->id,
+                'name' => $router->name,
+                'host' => $router->host,
+            ],
+            'total' => count($enriched),
+            'profiles' => array_keys($profilesSet),
+            'comments' => array_keys($commentsSet),
+            'users' => $enriched,
+        ]);
+    }
+
+    /**
+     * Import selected Hotspot users fetched from MikroTik into local vouchers + FreeRADIUS.
+     */
+    public function importFromMikrotik(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'router_id' => ['required', 'integer', 'exists:routers,id'],
+            'service_package_id' => ['nullable', 'integer', 'exists:service_packages,id'],
+            'profile' => ['required', 'string', 'max:100'],
+            'batch_label' => ['nullable', 'string', 'max:80'],
+            'skip_existing' => ['boolean'],
+            'remove_from_mikrotik' => ['boolean'],
+            'users' => ['required', 'array', 'min:1', 'max:500'],
+            'users.*.mikrotik_id' => ['nullable', 'string', 'max:64'],
+            'users.*.username' => ['required', 'string', 'max:100'],
+            'users.*.password' => ['nullable', 'string', 'max:100'],
+            'users.*.comment' => ['nullable', 'string', 'max:120'],
+            'users.*.limit_uptime' => ['nullable', 'string', 'max:60'],
+        ]);
+
+        $router = Router::query()->findOrFail($validated['router_id']);
+        $package = ! empty($validated['service_package_id'])
+            ? ServicePackage::query()->find($validated['service_package_id'])
+            : ServicePackage::query()->where('name', trim($validated['profile']))->first();
+
+        $profileName = $package?->name ?? trim($validated['profile']);
+        $validity = $package?->validity;
+        $rateLimit = $package?->rate_limit;
+        $price = (float) ($package?->selling_price ?? $package?->price ?? 0);
+
+        $skipExisting = (bool) ($validated['skip_existing'] ?? true);
+        $removeFromMikrotik = (bool) ($validated['remove_from_mikrotik'] ?? false);
+
+        $existingVouchers = [];
+        foreach (Voucher::query()->pluck('username')->all() as $u) {
+            $existingVouchers[strtolower((string) $u)] = true;
+        }
+        $existingPppoe = [];
+        foreach (PppoeUser::query()->pluck('username')->all() as $u) {
+            $existingPppoe[strtolower((string) $u)] = true;
+        }
+
+        $routerSlug = Str::slug($router->name, '-') ?: 'mt';
+        $batchCode = 'IMP-'.Str::upper(substr($routerSlug, 0, 8)).'-'.now()->format('mdHis');
+        $defaultComment = trim((string) ($validated['batch_label'] ?? '')) ?: ("Import-{$router->name}-".now()->format('d/m'));
+
+        $now = now();
+        $rowsToInsert = [];
+        $importedUsernames = [];
+        $importedMikrotikIds = [];
+        $seenInPayload = [];
+        $skippedCount = 0;
+
+        foreach ($validated['users'] as $item) {
+            $uname = trim((string) ($item['username'] ?? ''));
+            if ($uname === '') {
+                continue;
+            }
+            $key = strtolower($uname);
+
+            // Prevent duplicate username inside the same payload or colliding with PPPoE
+            if (isset($seenInPayload[$key]) || isset($existingPppoe[$key])) {
+                $skippedCount++;
+                continue;
+            }
+            $seenInPayload[$key] = true;
+
+            if (isset($existingVouchers[$key])) {
+                if ($skipExisting) {
+                    $skippedCount++;
+                    continue;
+                }
+                // Overwrite mode: delete old local voucher row so the imported one replaces it cleanly
+                Voucher::query()->where('username', $uname)->delete();
+            }
+
+            $rawPass = (string) ($item['password'] ?? '');
+            $pass = $rawPass !== '' ? $rawPass : $uname;
+            $userMode = ($rawPass === '' || $rawPass === $uname) ? 'vc' : 'up';
+            $itemComment = trim((string) ($item['comment'] ?? '')) ?: $defaultComment;
+
+            $rowsToInsert[] = [
+                'router_id' => $router->id,
+                'service_package_id' => $package?->id,
+                'batch_code' => $batchCode,
+                'username' => $uname,
+                'password' => $pass,
+                'user_mode' => $userMode,
+                'profile' => $profileName,
+                'validity' => $validity,
+                'time_limit' => ! empty($item['limit_uptime']) ? trim((string) $item['limit_uptime']) : null,
+                'data_limit' => null,
+                'rate_limit' => $rateLimit,
+                'price' => $price,
+                'comment' => $itemComment,
+                'synced_to_radius' => false,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
+
+            $importedUsernames[] = $uname;
+            if (! empty($item['mikrotik_id'])) {
+                $importedMikrotikIds[] = (string) $item['mikrotik_id'];
+            }
+        }
+
+        if (empty($rowsToInsert)) {
+            return redirect()
+                ->route('radius.users')
+                ->with('warning', "Tidak ada user baru yang diimpor ({$skippedCount} dilewati karena sudah ada).");
+        }
+
+        foreach (array_chunk($rowsToInsert, 500) as $chunk) {
+            Voucher::insert($chunk);
+        }
+
+        $syncedCount = 0;
+        $warnings = [];
+
+        try {
+            $this->pushVouchersBatchToRadius($rowsToInsert);
+            foreach (array_chunk($importedUsernames, 500) as $uChunk) {
+                Voucher::query()
+                    ->where('batch_code', $batchCode)
+                    ->whereIn('username', $uChunk)
+                    ->update(['synced_to_radius' => true]);
+            }
+            $syncedCount = count($rowsToInsert);
+        } catch (Throwable $e) {
+            $warnings[] = 'sinkronisasi ke FreeRADIUS gagal ('.$e->getMessage().')';
+        }
+
+        $removedFromMt = 0;
+        if ($removeFromMikrotik && ! empty($importedMikrotikIds) && ! app()->runningUnitTests()) {
+            try {
+                $removedFromMt = MikrotikService::fromRouter($router, maxTimeout: 10)
+                    ->removeHotspotUsers($importedMikrotikIds);
+            } catch (Throwable $e) {
+                $warnings[] = 'gagal menghapus user lokal di MikroTik ('.$e->getMessage().')';
+            }
+        }
+
+        $parts = [count($rowsToInsert)." user Hotspot dari {$router->name} berhasil diimpor (Batch: {$batchCode})"];
+        if ($syncedCount > 0) {
+            $parts[] = "{$syncedCount} tersinkron ke FreeRADIUS";
+        }
+        if ($skippedCount > 0) {
+            $parts[] = "{$skippedCount} duplikat dilewati";
+        }
+        if ($removedFromMt > 0) {
+            $parts[] = "{$removedFromMt} user lokal dihapus dari MikroTik";
+        }
+
+        $summary = implode(', ', $parts).'.';
+        $redirect = redirect()->route('radius.users', ['batch' => $batchCode]);
+
+        if (! empty($warnings)) {
+            return $redirect->with('warning', $summary.' Catatan: '.implode('; ', $warnings));
+        }
+
+        return $redirect->with('success', $summary);
     }
 
     public function print(Request $request): View

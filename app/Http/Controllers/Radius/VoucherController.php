@@ -1113,6 +1113,146 @@ class VoucherController extends Controller
         return $redirect->with('success', $summary);
     }
 
+    /**
+     * Bulk update RADIUS profile for Hotspot users filtered by Comment/Batch or existing Profile,
+     * and sync all affected users to FreeRADIUS in chunks.
+     */
+    public function bulkUpdateProfile(Request $request): RedirectResponse
+    {
+        if (function_exists('set_time_limit')) {
+            @set_time_limit(0);
+        }
+
+        $validated = $request->validate([
+            'mode' => ['required', 'in:comment,profile'],
+            'source_comments' => ['required_if:mode,comment', 'array', 'min:1'],
+            'source_comments.*' => ['string', 'max:200'],
+            'source_profiles' => ['required_if:mode,profile', 'array', 'min:1'],
+            'source_profiles.*' => ['string', 'max:120'],
+            'target_package_id' => ['required', 'integer', 'exists:service_packages,id'],
+            'only_unused' => ['boolean'],
+        ]);
+
+        $targetPackage = ServicePackage::query()
+            ->where('service_type', 'hotspot')
+            ->find($validated['target_package_id']);
+
+        if (! $targetPackage) {
+            return redirect()
+                ->back()
+                ->withErrors(['target_package_id' => 'Profile tujuan harus berupa Profile Hotspot yang valid.']);
+        }
+
+        $mode = $validated['mode'];
+        $query = Voucher::query();
+
+        if ($mode === 'comment') {
+            $rawValues = array_values(array_unique(array_map(static fn ($v) => trim((string) $v), $validated['source_comments'] ?? [])));
+            $includeEmpty = in_array('__empty__', $rawValues, true) || in_array('', $rawValues, true);
+            $nonEmpty = array_values(array_filter($rawValues, static fn ($v) => $v !== '' && $v !== '__empty__'));
+
+            if (empty($nonEmpty) && ! $includeEmpty) {
+                return redirect()->back()->with('warning', 'Pilih minimal 1 comment untuk diubah.');
+            }
+
+            $query->where(function ($q) use ($nonEmpty, $includeEmpty) {
+                if (! empty($nonEmpty)) {
+                    $q->whereIn('comment', $nonEmpty)
+                        ->orWhereIn('batch_code', $nonEmpty);
+                }
+                if ($includeEmpty) {
+                    if (! empty($nonEmpty)) {
+                        $q->orWhereNull('comment')->orWhere('comment', '');
+                    } else {
+                        $q->whereNull('comment')->orWhere('comment', '');
+                    }
+                }
+            });
+        } else {
+            $rawValues = array_values(array_unique(array_map(static fn ($v) => trim((string) $v), $validated['source_profiles'] ?? [])));
+            $includeEmpty = in_array('__empty__', $rawValues, true) || in_array('', $rawValues, true);
+            $nonEmpty = array_values(array_filter($rawValues, static fn ($v) => $v !== '' && $v !== '__empty__'));
+
+            if (empty($nonEmpty) && ! $includeEmpty) {
+                return redirect()->back()->with('warning', 'Pilih minimal 1 profile lama untuk diubah.');
+            }
+
+            $query->where(function ($q) use ($nonEmpty, $includeEmpty) {
+                if (! empty($nonEmpty)) {
+                    $q->whereIn('profile', $nonEmpty);
+                }
+                if ($includeEmpty) {
+                    if (! empty($nonEmpty)) {
+                        $q->orWhereNull('profile')->orWhere('profile', '');
+                    } else {
+                        $q->whereNull('profile')->orWhere('profile', '');
+                    }
+                }
+            });
+        }
+
+        $vouchers = $query->get(['id', 'username', 'password', 'created_at']);
+
+        if (! empty($validated['only_unused']) && $vouchers->isNotEmpty()) {
+            $usedMap = $this->detectUsedUsernames($vouchers);
+            $vouchers = $vouchers
+                ->filter(fn (Voucher $v) => ! isset($usedMap[strtolower($v->username)]))
+                ->values();
+        }
+
+        if ($vouchers->isEmpty()) {
+            return redirect()
+                ->back()
+                ->with('warning', 'Tidak ada user Hotspot yang cocok dengan kriteria yang dipilih.');
+        }
+
+        $ids = $vouchers->pluck('id')->all();
+        $newPrice = (float) ($targetPackage->selling_price ?? $targetPackage->price ?? 0);
+
+        foreach (array_chunk($ids, 500) as $idChunk) {
+            Voucher::query()
+                ->whereIn('id', $idChunk)
+                ->update([
+                    'service_package_id' => $targetPackage->id,
+                    'profile' => $targetPackage->name,
+                    'validity' => $targetPackage->validity ?: null,
+                    'rate_limit' => $targetPackage->rate_limit ?: null,
+                    'price' => $newPrice,
+                    'synced_to_radius' => false,
+                ]);
+        }
+
+        $syncPayload = [];
+        foreach ($vouchers as $v) {
+            $syncPayload[] = [
+                'username' => $v->username,
+                'password' => $v->password,
+                'profile' => $targetPackage->name,
+                'rate_limit' => $targetPackage->rate_limit ?: '',
+            ];
+        }
+
+        $totalUpdated = count($ids);
+        $scopeLabel = $mode === 'comment' ? 'comment' : 'profile';
+
+        try {
+            $this->pushVouchersBatchToRadius($syncPayload);
+            foreach (array_chunk($ids, 500) as $idChunk) {
+                Voucher::query()
+                    ->whereIn('id', $idChunk)
+                    ->update(['synced_to_radius' => true]);
+            }
+
+            return redirect()
+                ->back()
+                ->with('success', "Profile {$totalUpdated} user (berdasarkan {$scopeLabel}) berhasil diubah ke \"{$targetPackage->name}\" dan disinkronkan ke FreeRADIUS.");
+        } catch (Throwable $e) {
+            return redirect()
+                ->back()
+                ->with('warning', "Profile {$totalUpdated} user diubah lokal ke \"{$targetPackage->name}\", namun gagal sync ke FreeRADIUS: {$e->getMessage()}");
+        }
+    }
+
     public function print(Request $request): View
     {
         $idsParam = trim((string) $request->query('ids', ''));

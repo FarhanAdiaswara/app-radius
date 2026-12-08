@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
 import {
     AlertTriangle,
+    ArrowRightLeft,
     Check,
     Clock,
     Copy,
@@ -423,6 +424,197 @@ const submitImportFromMikrotik = () => {
             },
             onFinish: () => {
                 importSubmitting.value = false;
+            },
+        }
+    );
+};
+
+// Bulk Profile Update State (by Comment or existing Profile)
+const showBulkProfileModal = ref(false);
+const bulkProfileMode = ref('comment'); // 'comment' | 'profile'
+const bulkSelectedComments = ref([]);
+const bulkSelectedProfiles = ref([]);
+const bulkSourceSearch = ref('');
+const bulkTargetPackageId = ref(props.packages[0]?.id ?? '');
+const bulkOnlyUnused = ref(false);
+const bulkSubmitting = ref(false);
+
+const normalizeBulkComment = (raw) => {
+    const trimmed = String(raw || '').trim();
+    return trimmed !== '' && trimmed !== '-' ? trimmed : EMPTY_IMPORT_COMMENT;
+};
+
+const normalizeBulkProfile = (raw) => {
+    const trimmed = String(raw || '').trim();
+    return trimmed !== '' && trimmed !== '-' ? trimmed : EMPTY_IMPORT_COMMENT;
+};
+
+const bulkTrackedUsers = computed(() =>
+    props.users.filter((u) => u.id !== null && u.id !== undefined)
+);
+
+const bulkEligibleUsers = computed(() =>
+    bulkOnlyUnused.value
+        ? bulkTrackedUsers.value.filter((u) => !u.is_used)
+        : bulkTrackedUsers.value
+);
+
+const bulkCommentGroups = computed(() => {
+    const map = new Map();
+    for (const u of bulkEligibleUsers.value) {
+        const key = normalizeBulkComment(u.comment);
+        if (!map.has(key)) {
+            map.set(key, {
+                key,
+                label: key === EMPTY_IMPORT_COMMENT ? 'Tanpa Comment' : key,
+                count: 0,
+            });
+        }
+        map.get(key).count++;
+    }
+    return Array.from(map.values()).sort((a, b) => {
+        if (a.key === EMPTY_IMPORT_COMMENT) return 1;
+        if (b.key === EMPTY_IMPORT_COMMENT) return -1;
+        return a.label.localeCompare(b.label);
+    });
+});
+
+const bulkProfileGroups = computed(() => {
+    const map = new Map();
+    for (const u of bulkEligibleUsers.value) {
+        const key = normalizeBulkProfile(u.profile);
+        if (!map.has(key)) {
+            map.set(key, {
+                key,
+                label: key === EMPTY_IMPORT_COMMENT ? 'Tanpa Profile' : key,
+                count: 0,
+            });
+        }
+        map.get(key).count++;
+    }
+    return Array.from(map.values()).sort((a, b) => {
+        if (a.key === EMPTY_IMPORT_COMMENT) return 1;
+        if (b.key === EMPTY_IMPORT_COMMENT) return -1;
+        return a.label.localeCompare(b.label);
+    });
+});
+
+const activeBulkGroups = computed(() =>
+    bulkProfileMode.value === 'comment' ? bulkCommentGroups.value : bulkProfileGroups.value
+);
+
+const visibleBulkGroups = computed(() => {
+    const q = bulkSourceSearch.value.trim().toLowerCase();
+    if (!q) return activeBulkGroups.value;
+    return activeBulkGroups.value.filter((g) => g.label.toLowerCase().includes(q));
+});
+
+const activeBulkSelectedKeys = computed(() =>
+    bulkProfileMode.value === 'comment' ? bulkSelectedComments.value : bulkSelectedProfiles.value
+);
+
+const bulkAffectedCount = computed(() => {
+    const sel = new Set(activeBulkSelectedKeys.value);
+    if (sel.size === 0) return 0;
+    let total = 0;
+    for (const g of activeBulkGroups.value) {
+        if (sel.has(g.key)) {
+            total += g.count;
+        }
+    }
+    return total;
+});
+
+const bulkSelectedTargetPackage = computed(() =>
+    props.packages.find((p) => Number(p.id) === Number(bulkTargetPackageId.value)) || null
+);
+
+const toggleBulkSourceKey = (key) => {
+    const list = bulkProfileMode.value === 'comment' ? bulkSelectedComments : bulkSelectedProfiles;
+    const idx = list.value.indexOf(key);
+    if (idx >= 0) {
+        list.value.splice(idx, 1);
+    } else {
+        list.value.push(key);
+    }
+};
+
+const selectAllVisibleBulkGroups = () => {
+    const list = bulkProfileMode.value === 'comment' ? bulkSelectedComments : bulkSelectedProfiles;
+    const set = new Set(list.value);
+    for (const g of visibleBulkGroups.value) {
+        set.add(g.key);
+    }
+    list.value = Array.from(set);
+};
+
+const clearBulkSelection = () => {
+    if (bulkProfileMode.value === 'comment') {
+        bulkSelectedComments.value = [];
+    } else {
+        bulkSelectedProfiles.value = [];
+    }
+};
+
+const openBulkProfileModal = () => {
+    bulkSourceSearch.value = '';
+    bulkOnlyUnused.value = false;
+    bulkTargetPackageId.value = props.packages[0]?.id ?? '';
+    bulkSelectedComments.value = [];
+    bulkSelectedProfiles.value = [];
+
+    if (selectedBatch.value) {
+        bulkProfileMode.value = 'comment';
+        // Pre-select comments belonging to the active batch filter
+        const matchingComments = new Set();
+        for (const u of bulkTrackedUsers.value) {
+            if (u.batch_code === selectedBatch.value || u.comment === selectedBatch.value) {
+                matchingComments.add(normalizeBulkComment(u.comment));
+            }
+        }
+        bulkSelectedComments.value = Array.from(matchingComments);
+    } else if (selectedProfile.value) {
+        bulkProfileMode.value = 'profile';
+        bulkSelectedProfiles.value = [selectedProfile.value];
+    } else {
+        bulkProfileMode.value = 'comment';
+    }
+
+    showBulkProfileModal.value = true;
+};
+
+const submitBulkProfileUpdate = () => {
+    const keys = activeBulkSelectedKeys.value;
+    if (keys.length === 0) {
+        toast.warning(
+            bulkProfileMode.value === 'comment'
+                ? 'Pilih minimal 1 Comment terlebih dahulu.'
+                : 'Pilih minimal 1 Profile lama terlebih dahulu.'
+        );
+        return;
+    }
+    if (!bulkTargetPackageId.value) {
+        toast.warning('Pilih Profile RADIUS tujuan terlebih dahulu.');
+        return;
+    }
+
+    bulkSubmitting.value = true;
+    router.post(
+        '/radius/users/bulk-profile',
+        {
+            mode: bulkProfileMode.value,
+            source_comments: bulkProfileMode.value === 'comment' ? bulkSelectedComments.value : [],
+            source_profiles: bulkProfileMode.value === 'profile' ? bulkSelectedProfiles.value : [],
+            target_package_id: Number(bulkTargetPackageId.value),
+            only_unused: bulkOnlyUnused.value,
+        },
+        {
+            preserveScroll: true,
+            onSuccess: () => {
+                showBulkProfileModal.value = false;
+            },
+            onFinish: () => {
+                bulkSubmitting.value = false;
             },
         }
     );
@@ -923,6 +1115,17 @@ const genProfileOptions = computed(() => [
                         >
                             <RefreshCw class="w-3.5 h-3.5" />
                             <span>Sync RADIUS ({{ unsyncedCount }})</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            :disabled="bulkTrackedUsers.length === 0 || packages.length === 0"
+                            @click="openBulkProfileModal"
+                            class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-bold border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 disabled:opacity-50 transition-colors cursor-pointer"
+                            title="Ubah profile banyak user sekaligus berdasarkan Comment atau Profile lama"
+                        >
+                            <ArrowRightLeft class="w-3.5 h-3.5" />
+                            <span>Ubah Profile Masal</span>
                         </button>
 
                         <button
@@ -1857,6 +2060,192 @@ const genProfileOptions = computed(() => [
                         <Loader2 v-if="importSubmitting" class="w-4 h-4 animate-spin" />
                         <DownloadCloud v-else class="w-4 h-4" />
                         <span>Import {{ importSelectedNames.length }} User ke RADIUS</span>
+                    </button>
+                </div>
+            </template>
+        </AppModal>
+
+        <!-- Ubah Profile Masal Modal (by Comment atau Profile) -->
+        <AppModal
+            :show="showBulkProfileModal"
+            max-width="xl"
+            title="Ubah Profile Masal"
+            subtitle="Pindahkan banyak user Hotspot sekaligus ke Profile RADIUS baru berdasarkan Comment atau Profile lama"
+            icon-bg="bg-cyan-500/15 text-cyan-600 dark:text-cyan-400"
+            @close="showBulkProfileModal = false"
+        >
+            <template #icon>
+                <ArrowRightLeft class="w-5 h-5" />
+            </template>
+
+            <div class="space-y-4">
+                <!-- Mode Switcher -->
+                <div class="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-100 dark:bg-[#0d1224] border border-slate-200/80 dark:border-slate-800">
+                    <button
+                        type="button"
+                        @click="bulkProfileMode = 'comment'; bulkSourceSearch = ''"
+                        :class="[
+                            'h-9 rounded-xl text-xs font-bold transition-all cursor-pointer',
+                            bulkProfileMode === 'comment'
+                                ? 'bg-white dark:bg-[#1a2238] text-[#562FD6] dark:text-[#A78BFA] shadow-sm'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white',
+                        ]"
+                    >
+                        Berdasarkan Comment ({{ bulkCommentGroups.length }})
+                    </button>
+                    <button
+                        type="button"
+                        @click="bulkProfileMode = 'profile'; bulkSourceSearch = ''"
+                        :class="[
+                            'h-9 rounded-xl text-xs font-bold transition-all cursor-pointer',
+                            bulkProfileMode === 'profile'
+                                ? 'bg-white dark:bg-[#1a2238] text-[#562FD6] dark:text-[#A78BFA] shadow-sm'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white',
+                        ]"
+                    >
+                        Berdasarkan Profile Lama ({{ bulkProfileGroups.length }})
+                    </button>
+                </div>
+
+                <!-- Step 1: Pilih Sumber (Comment atau Profile) -->
+                <div class="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0d1224]/60 p-4 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-5 h-5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[11px] font-extrabold flex items-center justify-center">1</span>
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#1B1642] dark:text-white">
+                                {{ bulkProfileMode === 'comment' ? 'Pilih Comment Sumber' : 'Pilih Profile Lama Sumber' }}
+                            </span>
+                        </div>
+                        <div class="flex items-center gap-2.5 text-[11px]">
+                            <button
+                                v-if="visibleBulkGroups.length > 0"
+                                type="button"
+                                @click="selectAllVisibleBulkGroups"
+                                class="text-[#562FD6] dark:text-[#A78BFA] font-bold hover:underline cursor-pointer"
+                            >
+                                Pilih Semua
+                            </button>
+                            <button
+                                v-if="activeBulkSelectedKeys.length > 0"
+                                type="button"
+                                @click="clearBulkSelection"
+                                class="text-rose-600 dark:text-rose-400 font-bold hover:underline cursor-pointer"
+                            >
+                                Kosongkan ({{ activeBulkSelectedKeys.length }})
+                            </button>
+                        </div>
+                    </div>
+
+                    <input
+                        v-if="activeBulkGroups.length > 6"
+                        v-model="bulkSourceSearch"
+                        type="text"
+                        :placeholder="bulkProfileMode === 'comment' ? 'Cari comment...' : 'Cari nama profile...'"
+                        class="w-full h-9 px-3 rounded-xl text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141b31] text-slate-900 dark:text-white"
+                    />
+
+                    <div class="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#11172a] p-3">
+                        <div v-if="visibleBulkGroups.length > 0" class="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pr-1">
+                            <button
+                                v-for="grp in visibleBulkGroups"
+                                :key="grp.key"
+                                type="button"
+                                @click="toggleBulkSourceKey(grp.key)"
+                                :class="[
+                                    'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer max-w-full',
+                                    activeBulkSelectedKeys.includes(grp.key)
+                                        ? 'bg-[#562FD6] border-[#562FD6] text-white shadow-sm shadow-[#562FD6]/25'
+                                        : 'bg-slate-50 dark:bg-[#0d1224] border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 hover:border-[#562FD6]/50 hover:bg-[#562FD6]/5',
+                                ]"
+                            >
+                                <span
+                                    :class="[
+                                        'w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border',
+                                        activeBulkSelectedKeys.includes(grp.key)
+                                            ? 'bg-white/20 border-white/40 text-white'
+                                            : 'border-slate-300 dark:border-slate-600',
+                                    ]"
+                                >
+                                    <Check v-if="activeBulkSelectedKeys.includes(grp.key)" class="w-2.5 h-2.5" />
+                                </span>
+                                <span class="truncate max-w-[200px]">{{ grp.label }}</span>
+                                <span
+                                    :class="[
+                                        'px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0',
+                                        activeBulkSelectedKeys.includes(grp.key)
+                                            ? 'bg-white/20 text-white'
+                                            : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300',
+                                    ]"
+                                >
+                                    {{ grp.count }} user
+                                </span>
+                            </button>
+                        </div>
+                        <p v-else class="text-xs text-slate-400 text-center py-3">
+                            Tidak ada {{ bulkProfileMode === 'comment' ? 'comment' : 'profile' }} yang cocok.
+                        </p>
+                    </div>
+
+                    <label class="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                        <input v-model="bulkOnlyUnused" type="checkbox" class="w-4 h-4 rounded border-slate-300 text-[#562FD6]" />
+                        <span>Hanya ubah voucher yang belum terpakai (Unused)</span>
+                    </label>
+                </div>
+
+                <!-- Step 2: Pilih Profile RADIUS Baru -->
+                <div class="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0d1224]/60 p-4 space-y-3">
+                    <div class="flex items-center gap-2">
+                        <span class="w-5 h-5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-extrabold flex items-center justify-center">2</span>
+                        <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#1B1642] dark:text-white">
+                            Pilih Profile RADIUS Tujuan
+                        </span>
+                    </div>
+
+                    <AppSelect
+                        v-model="bulkTargetPackageId"
+                        :options="importTargetPackageOptions"
+                        searchable
+                        search-placeholder="Cari profile RADIUS..."
+                        placeholder="Pilih profile Hotspot baru..."
+                    />
+
+                    <div
+                        v-if="bulkSelectedTargetPackage"
+                        class="rounded-xl border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-200 space-y-1"
+                    >
+                        <div class="font-bold">
+                            Ringkasan: {{ bulkAffectedCount }} user → {{ bulkSelectedTargetPackage.name }}
+                        </div>
+                        <div class="text-[11px] opacity-85">
+                            Validity: <strong>{{ bulkSelectedTargetPackage.validity || 'Unlimited' }}</strong>
+                            · Rate Limit: <strong>{{ bulkSelectedTargetPackage.rate_limit || 'Unlimited' }}</strong>
+                            · Harga: <strong>{{ props.branding.currency }} {{ Number(bulkSelectedTargetPackage.selling_price ?? bulkSelectedTargetPackage.price ?? 0).toLocaleString('id-ID') }}</strong>
+                        </div>
+                        <div class="text-[11px] opacity-80">
+                            Otomatis menyinkronkan <code>radusergroup</code> &amp; <code>Mikrotik-Rate-Limit</code> ke FreeRADIUS.
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <template #footer>
+                <div class="flex items-center justify-end gap-2.5">
+                    <button
+                        type="button"
+                        @click="showBulkProfileModal = false"
+                        class="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                        Batal
+                    </button>
+                    <button
+                        type="button"
+                        :disabled="bulkSubmitting || bulkAffectedCount === 0 || !bulkTargetPackageId"
+                        @click="submitBulkProfileUpdate"
+                        class="h-10 px-5 rounded-xl bg-gradient-to-r from-[#562FD6] to-[#411FA8] hover:from-[#4A25B5] hover:to-[#35178E] text-white text-xs font-bold inline-flex items-center gap-2 shadow-md shadow-[#562FD6]/25 disabled:opacity-50 cursor-pointer"
+                    >
+                        <Loader2 v-if="bulkSubmitting" class="w-4 h-4 animate-spin" />
+                        <ArrowRightLeft v-else class="w-4 h-4" />
+                        <span>Ubah Profile ({{ bulkAffectedCount }} User)</span>
                     </button>
                 </div>
             </template>

@@ -95,6 +95,7 @@ Route::middleware('auth')->group(function () {
         Route::put('/users/by-username', [VoucherController::class, 'updateByUsername'])->name('users.update-username');
         Route::post('/users/import-mikrotik/preview', [VoucherController::class, 'previewMikrotikImport'])->name('users.import-mikrotik.preview');
         Route::post('/users/import-mikrotik', [VoucherController::class, 'importFromMikrotik'])->name('users.import-mikrotik');
+        Route::post('/users/bulk-profile', [VoucherController::class, 'bulkUpdateProfile'])->name('users.bulk-profile');
         Route::post('/users/check-expired', [VoucherController::class, 'checkExpired'])->name('users.check-expired');
         Route::get('/users/export-csv', [VoucherController::class, 'exportCsv'])->name('users.export-csv');
         Route::delete('/users/by-username', [VoucherController::class, 'destroyByUsername'])->name('users.destroy-username');

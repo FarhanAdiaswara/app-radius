@@ -98,6 +98,16 @@ const importBatchLabel = ref('');
 const importSkipExisting = ref(true);
 const importRemoveFromMikrotik = ref(false);
 
+const EMPTY_IMPORT_COMMENT = '__empty__';
+const normalizeImportComment = (raw) => {
+    const trimmed = String(raw || '').trim();
+    return trimmed !== '' ? trimmed : EMPTY_IMPORT_COMMENT;
+};
+
+const importCommentSearch = ref('');
+
+const importSelectedSet = computed(() => new Set(importSelectedNames.value));
+
 const importRouterOptions = computed(() =>
     props.routers.map((r) => ({
         value: r.id,
@@ -111,9 +121,65 @@ const importMtProfileOptions = computed(() => [
     ...importMtProfiles.value.map((p) => ({ value: p, label: p })),
 ]);
 
+// Users matching visibility checkboxes & profile filter (used for Comment group chips)
+const importEligibleUsers = computed(() =>
+    importMtUsers.value.filter((u) => {
+        if (importHideExisting.value && u.already_exists) return false;
+        if (importHideUsed.value && u.is_used) return false;
+        if (importFilterProfile.value && u.profile !== importFilterProfile.value) return false;
+        return true;
+    })
+);
+
+// Group eligible users by MikroTik comment so users can pick 1 or more comments with 1 click
+const importCommentGroups = computed(() => {
+    const groups = new Map();
+    const sel = importSelectedSet.value;
+
+    for (const u of importEligibleUsers.value) {
+        const key = normalizeImportComment(u.comment);
+        if (!groups.has(key)) {
+            groups.set(key, {
+                key,
+                label: key === EMPTY_IMPORT_COMMENT ? 'Tanpa Comment' : key,
+                usernames: [],
+                selectedCount: 0,
+            });
+        }
+        const g = groups.get(key);
+        g.usernames.push(u.username);
+        if (sel.has(u.username)) {
+            g.selectedCount++;
+        }
+    }
+
+    return Array.from(groups.values())
+        .map((g) => ({
+            ...g,
+            count: g.usernames.length,
+            allSelected: g.usernames.length > 0 && g.selectedCount === g.usernames.length,
+            partial: g.selectedCount > 0 && g.selectedCount < g.usernames.length,
+        }))
+        .sort((a, b) => {
+            if (a.key === EMPTY_IMPORT_COMMENT) return 1;
+            if (b.key === EMPTY_IMPORT_COMMENT) return -1;
+            return a.label.localeCompare(b.label);
+        });
+});
+
+const visibleImportCommentGroups = computed(() => {
+    const q = importCommentSearch.value.trim().toLowerCase();
+    if (!q) return importCommentGroups.value;
+    return importCommentGroups.value.filter((g) => g.label.toLowerCase().includes(q));
+});
+
 const importMtCommentOptions = computed(() => [
     { value: '', label: 'Semua Comment MikroTik' },
-    ...importMtComments.value.map((c) => ({ value: c, label: c })),
+    ...importCommentGroups.value.map((g) => ({
+        value: g.key,
+        label: g.label,
+        badge: `${g.count} user`,
+    })),
 ]);
 
 const importTargetPackageOptions = computed(() =>
@@ -156,11 +222,8 @@ watch(importTargetPackageId, (pkgId) => {
 
 const filteredImportUsers = computed(() => {
     const q = importSearch.value.trim().toLowerCase();
-    return importMtUsers.value.filter((u) => {
-        if (importHideExisting.value && u.already_exists) return false;
-        if (importHideUsed.value && u.is_used) return false;
-        if (importFilterProfile.value && u.profile !== importFilterProfile.value) return false;
-        if (importFilterComment.value && u.comment !== importFilterComment.value) return false;
+    return importEligibleUsers.value.filter((u) => {
+        if (importFilterComment.value && normalizeImportComment(u.comment) !== importFilterComment.value) return false;
         if (!q) return true;
         return (
             (u.username || '').toLowerCase().includes(q) ||
@@ -174,8 +237,38 @@ const visibleImportUsers = computed(() => filteredImportUsers.value.slice(0, imp
 
 const allFilteredImportSelected = computed(() => {
     if (filteredImportUsers.value.length === 0) return false;
-    const set = new Set(importSelectedNames.value);
+    const set = importSelectedSet.value;
     return filteredImportUsers.value.every((u) => set.has(u.username));
+});
+
+const toggleImportCommentGroup = (group) => {
+    const currentSet = new Set(importSelectedNames.value);
+    if (group.allSelected) {
+        for (const uname of group.usernames) {
+            currentSet.delete(uname);
+        }
+    } else {
+        for (const uname of group.usernames) {
+            currentSet.add(uname);
+        }
+    }
+    importSelectedNames.value = Array.from(currentSet);
+};
+
+const clearAllImportSelection = () => {
+    importSelectedNames.value = [];
+};
+
+watch([importHideExisting, importHideUsed], () => {
+    if (importSelectedNames.value.length === 0) return;
+    const hidden = new Set(
+        importMtUsers.value
+            .filter((u) => (importHideExisting.value && u.already_exists) || (importHideUsed.value && u.is_used))
+            .map((u) => u.username)
+    );
+    if (hidden.size > 0) {
+        importSelectedNames.value = importSelectedNames.value.filter((name) => !hidden.has(name));
+    }
 });
 
 const toggleSelectAllImport = () => {
@@ -211,6 +304,7 @@ const openImportModal = () => {
     importVisibleLimit.value = 200;
     importFilterProfile.value = '';
     importFilterComment.value = '';
+    importCommentSearch.value = '';
     importSearch.value = '';
     importBatchLabel.value = '';
     importProfileMap.value = {};
@@ -231,6 +325,10 @@ const fetchMikrotikHotspotUsers = async () => {
     importError.value = '';
     importSelectedNames.value = [];
     importVisibleLimit.value = 200;
+    importFilterProfile.value = '';
+    importFilterComment.value = '';
+    importCommentSearch.value = '';
+    importSearch.value = '';
     try {
         const res = await fetch('/radius/users/import-mikrotik/preview', {
             method: 'POST',
@@ -265,15 +363,13 @@ const fetchMikrotikHotspotUsers = async () => {
         }
         importProfileMap.value = mapInit;
 
-        // Auto-select ALL new (non-existing) users without limit
-        importSelectedNames.value = importMtUsers.value
-            .filter((u) => !u.already_exists)
-            .map((u) => u.username);
+        // Do NOT auto-select all users — let admin pick per Comment or per User
+        importSelectedNames.value = [];
 
         if (importMtUsers.value.length === 0) {
             toast.info('Tidak ada user Hotspot lokal di router MikroTik ini.');
         } else {
-            toast.success(`Ditemukan ${importMtUsers.value.length} user Hotspot di ${data.router?.name}.`);
+            toast.success(`Ditemukan ${importMtUsers.value.length} user Hotspot di ${data.router?.name}. Silakan pilih Comment atau user yang ingin diimpor.`);
         }
     } catch {
         importError.value = 'Gagal menghubungi server untuk mengambil user MikroTik.';
@@ -1461,16 +1557,16 @@ const genProfileOptions = computed(() => [
                     </p>
                 </div>
 
-                <!-- Step 2: Filter & Pilih User -->
+                <!-- Step 2: Pilih per Comment / User -->
                 <div v-if="importLoadedRouter" class="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0d1224]/60 p-4 space-y-3">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                         <div class="flex items-center gap-2">
                             <span class="w-5 h-5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 text-[11px] font-extrabold flex items-center justify-center">2</span>
                             <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#1B1642] dark:text-white">
-                                Pilih User ({{ importSelectedNames.length }} dipilih / {{ filteredImportUsers.length }} tampil)
+                                Pilih User per Comment ({{ importSelectedNames.length }} dipilih / {{ filteredImportUsers.length }} tampil)
                             </span>
                         </div>
-                        <div class="flex items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300">
+                        <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300">
                             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
                                 <input v-model="importHideExisting" type="checkbox" class="rounded border-slate-300 text-[#562FD6]" />
                                 <span>Sembunyikan duplikat</span>
@@ -1479,6 +1575,81 @@ const genProfileOptions = computed(() => [
                                 <input v-model="importHideUsed" type="checkbox" class="rounded border-slate-300 text-[#562FD6]" />
                                 <span>Belum terpakai saja</span>
                             </label>
+                            <button
+                                v-if="importSelectedNames.length > 0"
+                                type="button"
+                                @click="clearAllImportSelection"
+                                class="text-rose-600 dark:text-rose-400 font-bold hover:underline cursor-pointer"
+                            >
+                                Kosongkan ({{ importSelectedNames.length }})
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Pilih Cepat per Comment (Multi-select Chips) -->
+                    <div
+                        v-if="importCommentGroups.length > 0"
+                        class="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#11172a] p-3 space-y-2"
+                    >
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <span class="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                                Pilih Cepat per Comment ({{ importCommentGroups.length }} grup — klik untuk memilih):
+                            </span>
+                            <input
+                                v-if="importCommentGroups.length > 6"
+                                v-model="importCommentSearch"
+                                type="text"
+                                placeholder="Filter comment..."
+                                class="h-7 w-44 px-2.5 rounded-lg text-[11px] border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0d1224] text-slate-800 dark:text-slate-100"
+                            />
+                        </div>
+                        <div class="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                            <button
+                                v-for="grp in visibleImportCommentGroups"
+                                :key="grp.key"
+                                type="button"
+                                @click="toggleImportCommentGroup(grp)"
+                                :class="[
+                                    'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition-all cursor-pointer max-w-full',
+                                    grp.allSelected
+                                        ? 'bg-[#562FD6] border-[#562FD6] text-white shadow-sm shadow-[#562FD6]/25'
+                                        : grp.partial
+                                            ? 'bg-[#562FD6]/10 border-[#562FD6]/50 text-[#562FD6] dark:text-[#A78BFA]'
+                                            : 'bg-slate-50 dark:bg-[#0d1224] border-slate-200 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 hover:border-[#562FD6]/50 hover:bg-[#562FD6]/5',
+                                ]"
+                                :title="`Klik untuk ${grp.allSelected ? 'membatalkan' : 'memilih'} semua ${grp.count} user pada comment: ${grp.label}`"
+                            >
+                                <span
+                                    :class="[
+                                        'w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border text-[10px]',
+                                        grp.allSelected
+                                            ? 'bg-white/20 border-white/40 text-white'
+                                            : grp.partial
+                                                ? 'bg-[#562FD6]/20 border-[#562FD6] text-[#562FD6] dark:text-[#A78BFA]'
+                                                : 'border-slate-300 dark:border-slate-600',
+                                    ]"
+                                >
+                                    <Check v-if="grp.allSelected" class="w-2.5 h-2.5" />
+                                    <span v-else-if="grp.partial" class="w-1.5 h-0.5 bg-current rounded" />
+                                </span>
+                                <span class="truncate max-w-[180px]">{{ grp.label }}</span>
+                                <span
+                                    :class="[
+                                        'px-1.5 py-0.2 rounded-md text-[10px] font-bold shrink-0',
+                                        grp.allSelected
+                                            ? 'bg-white/20 text-white'
+                                            : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300',
+                                    ]"
+                                >
+                                    {{ grp.partial ? `${grp.selectedCount}/${grp.count}` : grp.count }}
+                                </span>
+                            </button>
+                            <span
+                                v-if="visibleImportCommentGroups.length === 0"
+                                class="text-[11px] text-slate-400 py-1"
+                            >
+                                Tidak ada comment yang cocok.
+                            </span>
                         </div>
                     </div>
 
@@ -1489,8 +1660,8 @@ const genProfileOptions = computed(() => [
                             placeholder="Cari username / comment..."
                             class="h-9 px-3 rounded-xl text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141b31] text-slate-900 dark:text-white"
                         />
-                        <AppSelect v-model="importFilterProfile" :options="importMtProfileOptions" size="sm" />
-                        <AppSelect v-model="importFilterComment" :options="importMtCommentOptions" size="sm" />
+                        <AppSelect v-model="importFilterProfile" :options="importMtProfileOptions" searchable search-placeholder="Cari profile MT..." size="sm" />
+                        <AppSelect v-model="importFilterComment" :options="importMtCommentOptions" searchable search-placeholder="Cari comment MT..." size="sm" />
                     </div>
 
                     <div class="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#11172a] overflow-hidden">
@@ -1503,6 +1674,7 @@ const genProfileOptions = computed(() => [
                                                 type="checkbox"
                                                 :checked="allFilteredImportSelected"
                                                 @change="toggleSelectAllImport"
+                                                title="Pilih / batal pilih semua user yang tampil pada filter saat ini"
                                                 class="rounded border-slate-300 text-[#562FD6] cursor-pointer"
                                             />
                                         </th>
@@ -1528,7 +1700,7 @@ const genProfileOptions = computed(() => [
                                         <td class="px-3 py-2">
                                             <input
                                                 type="checkbox"
-                                                :checked="importSelectedNames.includes(u.username)"
+                                                :checked="importSelectedSet.has(u.username)"
                                                 @click.stop
                                                 @change="toggleImportUser(u.username)"
                                                 class="rounded border-slate-300 text-[#562FD6] cursor-pointer"
@@ -1646,6 +1818,12 @@ const genProfileOptions = computed(() => [
                                 </div>
                             </div>
                         </div>
+                    </div>
+                    <div
+                        v-else
+                        class="rounded-xl border border-dashed border-slate-200 dark:border-slate-700/80 bg-white/60 dark:bg-[#11172a]/50 px-3.5 py-2.5 text-[11px] text-slate-500 dark:text-slate-400"
+                    >
+                        Pilih minimal 1 <strong>Comment</strong> atau user di Langkah 2 terlebih dahulu untuk melihat daftar pemetaan profile MikroTik → RADIUS.
                     </div>
 
                     <div class="space-y-2 pt-1">

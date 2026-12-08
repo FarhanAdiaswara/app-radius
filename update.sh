@@ -136,12 +136,13 @@ EOF
         ) 2>/dev/null || true
     fi
 
-    if [[ ! -f /etc/systemd/system/php8.3-fpm.service.d/radiusops-vpn.conf ]]; then
+    if [[ ! -f /etc/systemd/system/php8.3-fpm.service.d/radiusops-vpn.conf ]] || ! grep -q -- '-/etc/wireguard' /etc/systemd/system/php8.3-fpm.service.d/radiusops-vpn.conf 2>/dev/null; then
         (
-            mkdir -p /etc/systemd/system/php8.3-fpm.service.d
+            mkdir -p /etc/wireguard /etc/ppp /etc/systemd/system/php8.3-fpm.service.d
+            chmod 700 /etc/wireguard 2>/dev/null || true
             cat > /etc/systemd/system/php8.3-fpm.service.d/radiusops-vpn.conf <<'EOF'
 [Service]
-ReadWritePaths=/etc/wireguard /etc/ppp /etc/systemd/system
+ReadWritePaths=-/etc/wireguard -/etc/ppp -/etc/systemd/system
 EOF
             systemctl daemon-reload >/dev/null 2>&1 || true
         ) 2>/dev/null || true
@@ -154,7 +155,7 @@ write_status "success" "Update selesai (${OLD_COMMIT} -> ${NEW_COMMIT})"
 
 # Gracefully restart services
 for svc in radius-reverb radius-watcher php8.3-fpm caddy; do
-    if systemctl is-active --quiet "$svc" 2>/dev/null; then
+    if systemctl is-active --quiet "$svc" 2>/dev/null || [[ "$svc" == "php8.3-fpm" || "$svc" == "caddy" ]]; then
         systemctl restart "$svc" >> "$LOG_FILE" 2>&1 || true
     fi
 done

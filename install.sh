@@ -505,10 +505,12 @@ chmod 440 /etc/sudoers.d/app-radius-vpn
 visudo -cf /etc/sudoers.d/app-radius-vpn >/dev/null
 
 # Allow php8.3-fpm mount namespace to write WireGuard/PPP VPN configs when managed from panel
-mkdir -p /etc/systemd/system/php8.3-fpm.service.d
+# Use "-" prefix so systemd never fails with 226/NAMESPACE if a directory does not exist
+mkdir -p /etc/wireguard /etc/ppp /etc/systemd/system/php8.3-fpm.service.d
+chmod 700 /etc/wireguard
 cat > /etc/systemd/system/php8.3-fpm.service.d/radiusops-vpn.conf <<'EOF'
 [Service]
-ReadWritePaths=/etc/wireguard /etc/ppp /etc/systemd/system
+ReadWritePaths=-/etc/wireguard -/etc/ppp -/etc/systemd/system
 EOF
 systemctl daemon-reload >/dev/null 2>&1 || true
 
@@ -573,7 +575,7 @@ RADIUS_DB_PORT=3306
 RADIUS_DB_DATABASE=${RAD_DB_NAME}
 RADIUS_DB_USERNAME=${RAD_DB_USER}
 RADIUS_DB_PASSWORD=${RAD_DB_PASS}
-RADIUS_DB_TIMEOUT=4
+RADIUS_DB_TIMEOUT=2
 RADIUS_AUTO_RELOAD=true
 
 SESSION_DRIVER=database
@@ -633,6 +635,7 @@ chown -R www-data:www-data "$INSTALL_DIR"
 chmod -R 775 "${INSTALL_DIR}/storage" "${INSTALL_DIR}/bootstrap/cache"
 chmod -R g+rX "${INSTALL_DIR}/public"
 chmod 640 "${INSTALL_DIR}/.env"
+chmod +x "${INSTALL_DIR}/install.sh" "${INSTALL_DIR}/update.sh" "${INSTALL_DIR}/vpn-tunnel.sh" 2>/dev/null || true
 
 # ==============================================================================
 # 7. Configure Caddy Web Server, Systemd Services & Scheduler
@@ -682,9 +685,16 @@ EOF
 caddy fmt --overwrite /etc/caddy/Caddyfile >/dev/null 2>&1 || true
 caddy validate --config /etc/caddy/Caddyfile
 
-systemctl enable caddy
-systemctl restart php8.3-fpm caddy
-log_ok "Caddy aktif dan melayani ${APP_URL}."
+systemctl enable php8.3-fpm caddy
+systemctl daemon-reload >/dev/null 2>&1 || true
+if ! systemctl restart php8.3-fpm; then
+    log_warn "php8.3-fpm gagal restart dengan drop-in VPN; menghapus drop-in opsional dan mencoba ulang..."
+    rm -f /etc/systemd/system/php8.3-fpm.service.d/radiusops-vpn.conf
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl restart php8.3-fpm
+fi
+systemctl restart caddy
+log_ok "Caddy & PHP 8.3-FPM aktif dan melayani ${APP_URL}."
 
 # Systemd service: Laravel Reverb (Realtime WebSocket)
 cat > /etc/systemd/system/radius-reverb.service <<EOF

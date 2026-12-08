@@ -2,6 +2,7 @@
 
 ## [1.7.1] - 2026-12-08
 ### Perbaikan
+- **Perbaikan HTTP 502 Bad Gateway pada Instalasi VM Baru (`install.sh` & `update.sh`)**: Menambahkan pembuatan folder `/etc/wireguard` & `/etc/ppp` serta prefix `-` (`ReadWritePaths=-/etc/wireguard -/etc/ppp -/etc/systemd/system`) + auto-fallback pada drop-in systemd `php8.3-fpm` agar tidak pernah gagal start (`status=226/NAMESPACE`) di VM/LXC baru.
 - **Auto-Rekonsiliasi Sesi Hotspot/PPPoE Putus (`SessionReconcilerService`)**: Sesi di **Sesi Aktif RADIUS** (`radacct`) kini otomatis dicocokkan dengan `/ip/hotspot/active` & `/ppp/active` MikroTik setiap 10 detik (via daemon `radius:watch-sessions`, halaman Sesi Aktif, dan scheduler `radius:reconcile-sessions`). Jika perangkat pindah Wi-Fi atau terputus di MikroTik namun paket UDP `Accounting-Stop` tidak sampai ke FreeRADIUS, sesi otomatis ditutup (`Lost-Carrier`) dan langsung hilang dari daftar Sesi Aktif secara realtime.
 - **Deteksi Roaming MAC Duplikat**: Jika perangkat dengan username & MAC yang sama berpindah antar router Wi-Fi, sesi lama otomatis ditutup (`User-Request`) sehingga tidak muncul ganda.
 - **Hardening Konfigurasi Hotspot MikroTik**: Push RADIUS & script VPN cabang kini otomatis mengaktifkan `radius-accounting=yes`, `radius-interim-update=00:01:00`, dan mengatur `keepalive-timeout=00:01:00` bila sebelumnya diset `none` agar MikroTik segera memutus HP yang pindah Wi-Fi.

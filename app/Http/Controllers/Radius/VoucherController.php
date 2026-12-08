@@ -912,33 +912,44 @@ class VoucherController extends Controller
 
     /**
      * Import selected Hotspot users fetched from MikroTik into local vouchers + FreeRADIUS.
+     * Supports unlimited users (chunked bulk insert/sync) and per-MikroTik-profile -> RADIUS profile mapping.
      */
     public function importFromMikrotik(Request $request): RedirectResponse
     {
+        if (function_exists('set_time_limit')) {
+            @set_time_limit(0);
+        }
+
         $validated = $request->validate([
             'router_id' => ['required', 'integer', 'exists:routers,id'],
             'service_package_id' => ['nullable', 'integer', 'exists:service_packages,id'],
-            'profile' => ['required', 'string', 'max:100'],
+            'profile' => ['nullable', 'string', 'max:100'],
+            'profile_map' => ['nullable', 'array'],
+            'profile_map.*' => ['nullable', 'integer', 'exists:service_packages,id'],
             'batch_label' => ['nullable', 'string', 'max:80'],
             'skip_existing' => ['boolean'],
             'remove_from_mikrotik' => ['boolean'],
-            'users' => ['required', 'array', 'min:1', 'max:500'],
+            'users' => ['required', 'array', 'min:1'],
             'users.*.mikrotik_id' => ['nullable', 'string', 'max:64'],
             'users.*.username' => ['required', 'string', 'max:100'],
             'users.*.password' => ['nullable', 'string', 'max:100'],
+            'users.*.mt_profile' => ['nullable', 'string', 'max:100'],
             'users.*.comment' => ['nullable', 'string', 'max:120'],
             'users.*.limit_uptime' => ['nullable', 'string', 'max:60'],
         ]);
 
         $router = Router::query()->findOrFail($validated['router_id']);
-        $package = ! empty($validated['service_package_id'])
-            ? ServicePackage::query()->find($validated['service_package_id'])
-            : ServicePackage::query()->where('name', trim($validated['profile']))->first();
 
-        $profileName = $package?->name ?? trim($validated['profile']);
-        $validity = $package?->validity;
-        $rateLimit = $package?->rate_limit;
-        $price = (float) ($package?->selling_price ?? $package?->price ?? 0);
+        // Preload all Hotspot ServicePackages once (zero N+1 even for 10,000+ imported users)
+        $allPackagesById = ServicePackage::query()->get()->keyBy('id');
+        $fallbackPackage = ! empty($validated['service_package_id'])
+            ? $allPackagesById->get((int) $validated['service_package_id'])
+            : (! empty($validated['profile'])
+                ? ServicePackage::query()->where('name', trim((string) $validated['profile']))->first()
+                : null);
+
+        $fallbackProfileName = $fallbackPackage?->name ?? trim((string) ($validated['profile'] ?? 'default'));
+        $profileMap = is_array($validated['profile_map'] ?? null) ? $validated['profile_map'] : [];
 
         $skipExisting = (bool) ($validated['skip_existing'] ?? true);
         $removeFromMikrotik = (bool) ($validated['remove_from_mikrotik'] ?? false);
@@ -958,6 +969,7 @@ class VoucherController extends Controller
 
         $now = now();
         $rowsToInsert = [];
+        $usernamesToOverwrite = [];
         $importedUsernames = [];
         $importedMikrotikIds = [];
         $seenInPayload = [];
@@ -982,9 +994,20 @@ class VoucherController extends Controller
                     $skippedCount++;
                     continue;
                 }
-                // Overwrite mode: delete old local voucher row so the imported one replaces it cleanly
-                Voucher::query()->where('username', $uname)->delete();
+                $usernamesToOverwrite[] = $uname;
             }
+
+            // Resolve mapped RADIUS ServicePackage for this user's MikroTik profile
+            $mtProf = trim((string) ($item['mt_profile'] ?? ''));
+            $mappedPkgId = ($mtProf !== '' && ! empty($profileMap[$mtProf]))
+                ? (int) $profileMap[$mtProf]
+                : null;
+            $pkg = ($mappedPkgId !== null ? $allPackagesById->get($mappedPkgId) : null) ?? $fallbackPackage;
+
+            $profileName = $pkg?->name ?? ($fallbackProfileName !== '' ? $fallbackProfileName : 'default');
+            $validity = $pkg?->validity;
+            $rateLimit = $pkg?->rate_limit;
+            $price = (float) ($pkg?->selling_price ?? $pkg?->price ?? 0);
 
             $rawPass = (string) ($item['password'] ?? '');
             $pass = $rawPass !== '' ? $rawPass : $uname;
@@ -993,7 +1016,7 @@ class VoucherController extends Controller
 
             $rowsToInsert[] = [
                 'router_id' => $router->id,
-                'service_package_id' => $package?->id,
+                'service_package_id' => $pkg?->id,
                 'batch_code' => $batchCode,
                 'username' => $uname,
                 'password' => $pass,
@@ -1022,6 +1045,13 @@ class VoucherController extends Controller
                 ->with('warning', "Tidak ada user baru yang diimpor ({$skippedCount} dilewati karena sudah ada).");
         }
 
+        // Bulk delete overwritten local rows in chunks (zero N+1)
+        if (! empty($usernamesToOverwrite)) {
+            foreach (array_chunk($usernamesToOverwrite, 500) as $oChunk) {
+                Voucher::query()->whereIn('username', $oChunk)->delete();
+            }
+        }
+
         foreach (array_chunk($rowsToInsert, 500) as $chunk) {
             Voucher::insert($chunk);
         }
@@ -1045,7 +1075,7 @@ class VoucherController extends Controller
         $removedFromMt = 0;
         if ($removeFromMikrotik && ! empty($importedMikrotikIds) && ! app()->runningUnitTests()) {
             try {
-                $removedFromMt = MikrotikService::fromRouter($router, maxTimeout: 10)
+                $removedFromMt = MikrotikService::fromRouter($router, maxTimeout: 15)
                     ->removeHotspotUsers($importedMikrotikIds);
             } catch (Throwable $e) {
                 $warnings[] = 'gagal menghapus user lokal di MikroTik ('.$e->getMessage().')';

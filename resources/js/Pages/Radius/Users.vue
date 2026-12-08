@@ -90,8 +90,10 @@ const importSearch = ref('');
 const importHideExisting = ref(true);
 const importHideUsed = ref(false);
 const importSelectedNames = ref([]);
+const importVisibleLimit = ref(200);
 const importTargetPackageId = ref(props.packages[0]?.id ?? '');
 const importTargetProfile = ref(props.packages[0]?.name || 'default');
+const importProfileMap = ref({});
 const importBatchLabel = ref('');
 const importSkipExisting = ref(true);
 const importRemoveFromMikrotik = ref(false);
@@ -123,11 +125,33 @@ const importTargetPackageOptions = computed(() =>
     }))
 );
 
-watch(importTargetPackageId, (pkgId) => {
-    const pkg = props.packages.find((p) => Number(p.id) === Number(pkgId));
-    if (pkg) {
-        importTargetProfile.value = pkg.name;
+// Distinct MikroTik profiles present among currently selected users (for per-profile RADIUS mapping)
+const selectedMtProfileGroups = computed(() => {
+    const selectedSet = new Set(importSelectedNames.value);
+    const counts = {};
+    for (const u of importMtUsers.value) {
+        if (!selectedSet.has(u.username)) continue;
+        const prof = u.profile || 'default';
+        counts[prof] = (counts[prof] || 0) + 1;
     }
+    return Object.entries(counts)
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([mtProfile, count]) => ({ mtProfile, count }));
+});
+
+const applyGlobalPackageToAllProfiles = (pkgId) => {
+    const pkg = props.packages.find((p) => Number(p.id) === Number(pkgId));
+    if (!pkg) return;
+    importTargetProfile.value = pkg.name;
+    const nextMap = { ...importProfileMap.value };
+    for (const p of importMtProfiles.value) {
+        nextMap[p] = pkg.id;
+    }
+    importProfileMap.value = nextMap;
+};
+
+watch(importTargetPackageId, (pkgId) => {
+    applyGlobalPackageToAllProfiles(pkgId);
 });
 
 const filteredImportUsers = computed(() => {
@@ -146,6 +170,8 @@ const filteredImportUsers = computed(() => {
     });
 });
 
+const visibleImportUsers = computed(() => filteredImportUsers.value.slice(0, importVisibleLimit.value));
+
 const allFilteredImportSelected = computed(() => {
     if (filteredImportUsers.value.length === 0) return false;
     const set = new Set(importSelectedNames.value);
@@ -160,7 +186,6 @@ const toggleSelectAllImport = () => {
         }
     } else {
         for (const u of filteredImportUsers.value) {
-            if (currentSet.size >= 500) break;
             currentSet.add(u.username);
         }
     }
@@ -171,10 +196,8 @@ const toggleImportUser = (username) => {
     const idx = importSelectedNames.value.indexOf(username);
     if (idx >= 0) {
         importSelectedNames.value.splice(idx, 1);
-    } else if (importSelectedNames.value.length < 500) {
-        importSelectedNames.value.push(username);
     } else {
-        toast.warning('Maksimal 500 user per sekali import.');
+        importSelectedNames.value.push(username);
     }
 };
 
@@ -185,10 +208,12 @@ const openImportModal = () => {
     importMtComments.value = [];
     importLoadedRouter.value = null;
     importSelectedNames.value = [];
+    importVisibleLimit.value = 200;
     importFilterProfile.value = '';
     importFilterComment.value = '';
     importSearch.value = '';
     importBatchLabel.value = '';
+    importProfileMap.value = {};
     importSkipExisting.value = true;
     importRemoveFromMikrotik.value = false;
     importRouterId.value = props.routers[0]?.id ?? '';
@@ -205,6 +230,7 @@ const fetchMikrotikHotspotUsers = async () => {
     importLoading.value = true;
     importError.value = '';
     importSelectedNames.value = [];
+    importVisibleLimit.value = 200;
     try {
         const res = await fetch('/radius/users/import-mikrotik/preview', {
             method: 'POST',
@@ -227,10 +253,21 @@ const fetchMikrotikHotspotUsers = async () => {
         importMtUsers.value = data.users || [];
         importMtProfiles.value = data.profiles || [];
         importMtComments.value = data.comments || [];
-        // Auto-select new (non-existing) users up to 500
+
+        // Initialize per-MikroTik-profile mapping (auto-match by name if identical, else default RADIUS profile)
+        const defaultPkgId = importTargetPackageId.value || props.packages[0]?.id || '';
+        const mapInit = {};
+        for (const mtProf of importMtProfiles.value) {
+            const matched = props.packages.find(
+                (p) => String(p.name || '').toLowerCase() === String(mtProf || '').toLowerCase()
+            );
+            mapInit[mtProf] = matched ? matched.id : defaultPkgId;
+        }
+        importProfileMap.value = mapInit;
+
+        // Auto-select ALL new (non-existing) users without limit
         importSelectedNames.value = importMtUsers.value
             .filter((u) => !u.already_exists)
-            .slice(0, 500)
             .map((u) => u.username);
 
         if (importMtUsers.value.length === 0) {
@@ -249,11 +286,11 @@ const submitImportFromMikrotik = () => {
     const selectedSet = new Set(importSelectedNames.value);
     const payloadUsers = importMtUsers.value
         .filter((u) => selectedSet.has(u.username))
-        .slice(0, 500)
         .map((u) => ({
             mikrotik_id: u.id || null,
             username: u.username,
             password: u.password || '',
+            mt_profile: u.profile || 'default',
             comment: u.comment || '',
             limit_uptime: u.limit_uptime || null,
         }));
@@ -262,9 +299,12 @@ const submitImportFromMikrotik = () => {
         toast.warning('Pilih minimal 1 user Hotspot untuk diimpor.');
         return;
     }
-    if (!importTargetProfile.value) {
-        toast.warning('Pilih Profile Hotspot RadiusOps tujuan.');
-        return;
+
+    const cleanProfileMap = {};
+    for (const [mtProf, pkgId] of Object.entries(importProfileMap.value || {})) {
+        if (pkgId) {
+            cleanProfileMap[mtProf] = Number(pkgId);
+        }
     }
 
     importSubmitting.value = true;
@@ -273,7 +313,8 @@ const submitImportFromMikrotik = () => {
         {
             router_id: Number(importRouterId.value),
             service_package_id: importTargetPackageId.value ? Number(importTargetPackageId.value) : null,
-            profile: importTargetProfile.value,
+            profile: importTargetProfile.value || 'default',
+            profile_map: cleanProfileMap,
             batch_label: importBatchLabel.value.trim() || null,
             skip_existing: importSkipExisting.value,
             remove_from_mikrotik: importRemoveFromMikrotik.value,
@@ -1479,7 +1520,7 @@ const genProfileOptions = computed(() => [
                                         </td>
                                     </tr>
                                     <tr
-                                        v-for="u in filteredImportUsers"
+                                        v-for="u in visibleImportUsers"
                                         :key="u.id || u.username"
                                         @click="toggleImportUser(u.username)"
                                         class="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
@@ -1521,25 +1562,43 @@ const genProfileOptions = computed(() => [
                                 </tbody>
                             </table>
                         </div>
+                        <div
+                            v-if="filteredImportUsers.length > visibleImportUsers.length"
+                            class="px-3 py-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-[#0d1224] flex items-center justify-between gap-2 text-[11px] text-slate-500"
+                        >
+                            <span>
+                                Menampilkan {{ visibleImportUsers.length }} dari {{ filteredImportUsers.length }} user (centang Pilih Semua tetap memilih seluruh {{ filteredImportUsers.length }} user)
+                            </span>
+                            <button
+                                type="button"
+                                @click="importVisibleLimit += 300"
+                                class="text-[#562FD6] dark:text-[#A78BFA] font-bold hover:underline cursor-pointer shrink-0"
+                            >
+                                Tampilkan +300 lagi
+                            </button>
+                        </div>
                     </div>
                 </div>
 
-                <!-- Step 3: Target Profile RadiusOps & Opsi -->
+                <!-- Step 3: Pemetaan Profile MikroTik -> Profile RADIUS & Opsi -->
                 <div v-if="importLoadedRouter && importMtUsers.length > 0" class="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0d1224]/60 p-4 space-y-3">
-                    <div class="flex items-center gap-2">
-                        <span class="w-5 h-5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-extrabold flex items-center justify-center">3</span>
-                        <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#1B1642] dark:text-white">Tujuan Profile RadiusOps &amp; Opsi Migrasi</span>
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <span class="w-5 h-5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-extrabold flex items-center justify-center">3</span>
+                            <span class="text-[11px] font-extrabold uppercase tracking-wider text-[#1B1642] dark:text-white">Pilih Profile Baru di RADIUS &amp; Opsi Migrasi</span>
+                        </div>
+                        <span class="text-[11px] text-slate-400">Tanpa batas jumlah user</span>
                     </div>
 
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                             <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                                Profile Hotspot RadiusOps <span class="text-rose-500">*</span>
+                                Terapkan 1 Profile RADIUS ke Semua
                             </label>
                             <AppSelect
                                 v-model="importTargetPackageId"
                                 :options="importTargetPackageOptions"
-                                placeholder="Pilih profile Hotspot..."
+                                placeholder="Pilih profile Hotspot RADIUS..."
                             />
                         </div>
                         <div>
@@ -1552,6 +1611,40 @@ const genProfileOptions = computed(() => [
                                 placeholder="Otomatis: Import-Router"
                                 class="w-full h-10 px-3.5 rounded-xl text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141b31] text-slate-900 dark:text-white"
                             />
+                        </div>
+                    </div>
+
+                    <!-- Per-MikroTik-Profile Mapping (when users come from different MikroTik profiles) -->
+                    <div
+                        v-if="selectedMtProfileGroups.length > 0"
+                        class="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#11172a] p-3 space-y-2"
+                    >
+                        <p class="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                            Pemetaan Profile MikroTik → Profile RADIUS ({{ selectedMtProfileGroups.length }} profile ditemukan):
+                        </p>
+                        <div class="space-y-2 max-h-44 overflow-y-auto pr-1">
+                            <div
+                                v-for="grp in selectedMtProfileGroups"
+                                :key="grp.mtProfile"
+                                class="grid grid-cols-1 sm:grid-cols-12 items-center gap-2"
+                            >
+                                <div class="sm:col-span-5 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0d1224] border border-slate-200/70 dark:border-slate-800">
+                                    <span class="font-mono text-xs font-bold text-slate-700 dark:text-slate-200 truncate" :title="grp.mtProfile">
+                                        {{ grp.mtProfile }}
+                                    </span>
+                                    <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[#562FD6]/10 text-[#562FD6] dark:text-[#A78BFA] shrink-0">
+                                        {{ grp.count }} user
+                                    </span>
+                                </div>
+                                <div class="sm:col-span-7">
+                                    <AppSelect
+                                        v-model="importProfileMap[grp.mtProfile]"
+                                        :options="importTargetPackageOptions"
+                                        size="sm"
+                                        placeholder="Pilih Profile RADIUS..."
+                                    />
+                                </div>
+                            </div>
                         </div>
                     </div>
 

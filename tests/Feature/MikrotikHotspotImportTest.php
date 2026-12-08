@@ -153,4 +153,93 @@ class MikrotikHotspotImportTest extends TestCase
         $this->assertSame('5M/5M', Radreply::where('username', 'member01')->where('attribute', 'Mikrotik-Rate-Limit')->value('value'));
         $this->assertNull(Radcheck::where('username', 'pppoe_client')->first());
     }
+
+    public function test_import_supports_unlimited_users_and_per_profile_mapping_to_radius_profiles(): void
+    {
+        $admin = User::factory()->create(['is_active' => true]);
+
+        $router = Router::create([
+            'name' => 'MT-Big',
+            'host' => '10.99.0.15',
+            'port' => 8728,
+            'username' => 'admin',
+            'password' => 'secret',
+            'timeout' => 3,
+            'radius_secret' => 'radsec',
+            'coa_port' => 3799,
+            'service_type' => 'hotspot',
+            'is_active' => true,
+        ]);
+
+        $pkg6h = ServicePackage::create([
+            'name' => 'RADIUS-6Jam',
+            'code' => 'RAD-6H',
+            'service_type' => 'hotspot',
+            'rate_limit' => '3M/3M',
+            'validity' => '6h',
+            'expire_mode' => 'rem',
+            'shared_users' => 1,
+            'price' => 2000,
+            'selling_price' => 2000,
+            'is_active' => true,
+        ]);
+
+        $pkg30d = ServicePackage::create([
+            'name' => 'RADIUS-Bulanan',
+            'code' => 'RAD-30D',
+            'service_type' => 'hotspot',
+            'rate_limit' => '10M/10M',
+            'validity' => '30d',
+            'expire_mode' => 'rem',
+            'shared_users' => 1,
+            'price' => 50000,
+            'selling_price' => 50000,
+            'is_active' => true,
+        ]);
+
+        // Generate 600 MikroTik users across 2 different MikroTik profiles (> old 500 cap)
+        $bulkUsers = [];
+        for ($i = 1; $i <= 600; $i++) {
+            $isMonthly = $i > 550;
+            $bulkUsers[] = [
+                'mikrotik_id' => '*'.$i,
+                'username' => sprintf('MTUSER%04d', $i),
+                'password' => '',
+                'mt_profile' => $isMonthly ? 'MT-Bulan-Lama' : 'MT-2000-Lama',
+                'comment' => 'Batch-Big',
+            ];
+        }
+
+        $res = $this->actingAs($admin)->post('/radius/users/import-mikrotik', [
+            'router_id' => $router->id,
+            'service_package_id' => $pkg6h->id,
+            'profile' => $pkg6h->name,
+            'profile_map' => [
+                'MT-2000-Lama' => $pkg6h->id,
+                'MT-Bulan-Lama' => $pkg30d->id,
+            ],
+            'skip_existing' => true,
+            'remove_from_mikrotik' => false,
+            'users' => $bulkUsers,
+        ]);
+
+        $res->assertRedirect();
+        $res->assertSessionHas('success');
+
+        $this->assertSame(600, Voucher::count());
+        $this->assertDatabaseHas('vouchers', [
+            'username' => 'MTUSER0001',
+            'profile' => 'RADIUS-6Jam',
+            'validity' => '6h',
+            'rate_limit' => '3M/3M',
+        ]);
+        $this->assertDatabaseHas('vouchers', [
+            'username' => 'MTUSER0600',
+            'profile' => 'RADIUS-Bulanan',
+            'validity' => '30d',
+            'rate_limit' => '10M/10M',
+        ]);
+        $this->assertSame('RADIUS-6Jam', Radusergroup::where('username', 'MTUSER0001')->value('groupname'));
+        $this->assertSame('RADIUS-Bulanan', Radusergroup::where('username', 'MTUSER0600')->value('groupname'));
+    }
 }

@@ -544,7 +544,7 @@ class BackupRestoreService
         }
 
         // 4. Flush application & MikroTik catalog caches
-        AppSetting::flushCache();
+        AppSetting::forgetCache();
         $this->profileSync->forgetCatalogCache();
         Cache::forget('radius:mikrotik_catalog');
         Cache::forget('radiusops:nas:index_payload');

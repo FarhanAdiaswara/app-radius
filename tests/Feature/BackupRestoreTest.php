@@ -153,9 +153,12 @@ class BackupRestoreTest extends TestCase
             'new_radius_server_ip' => '192.168.201.99',
             'push_mikrotik' => false,
         ]);
-        $restoreRes->assertRedirect('/radius/backup');
+        $restoreRes->assertRedirect('/radius/backup')
+            ->assertSessionHas('success')
+            ->assertSessionMissing('error');
 
         // 5. Verify all data, decrypted router password, new VM IP, and logo PNG restored intact
+        AppSetting::forgetCache();
         $restoredRouter = Router::query()->firstOrFail();
         $this->assertSame('BNG-01', $restoredRouter->name);
         $this->assertSame('SuperSecretMikrotikPass!', $restoredRouter->password);
@@ -229,7 +232,9 @@ class BackupRestoreTest extends TestCase
             'backup_file' => $file,
             'restore_radius' => false,
         ]);
-        $res->assertRedirect('/radius/backup');
+        $res->assertRedirect('/radius/backup')
+            ->assertSessionHas('success')
+            ->assertSessionMissing('error');
 
         $tpl = VoucherTemplate::where('slug', 'evil-tpl')->firstOrFail();
         $this->assertStringNotContainsString('<script', strtolower($tpl->html_content));

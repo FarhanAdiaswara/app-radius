@@ -43,6 +43,11 @@ class AppSetting extends Model
         Cache::forget(self::CACHE_KEY);
     }
 
+    public static function flushCache(): void
+    {
+        self::forgetCache();
+    }
+
     public static function getValue(string $key, ?string $default = null): ?string
     {
         $all = self::allCached();

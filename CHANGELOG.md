@@ -1,5 +1,10 @@
 # Changelog — RadiusOps (app-radius)
 
+## [1.7.0] - 2026-12-08
+### Fitur Baru
+- **Monitoring Resource Server / VM (CPU, RAM, Disk, Swap)** secara live di halaman **Dashboard** (`/dashboard`) dengan pembaruan otomatis tiap 5 detik (otomatis jeda saat tab tidak aktif, bisa di-pause/refresh manual), indikator status kesehatan (*Normal / Tinggi / Kritis*), informasi Hostname, OS, PHP, dan Uptime.
+- Pembacaan metrik murni PHP langsung dari `/proc/*` & cgroup v2 (`SystemMetricsService`, tanpa subprocess shell) sehingga ringan (<5 ms) dan akurat baik di **VM Linux penuh** maupun **Proxmox LXC container**.
+
 ## [1.6.4] - 2026-12-08
 ### Perbaikan & Keamanan
 - Perbaikan **CSRF token mismatch (419)** setelah login / ganti password di mode SPA Inertia pada seluruh tombol aksi berbasis `fetch()` (**Clear History**, **Hapus baris History**, **Kick User**, **Test MikroTik API**, **Connect/Disconnect VPN VM**, **Inspect & Download Backup**, **Cek/Apply Update**, dan **Realtime Echo**):

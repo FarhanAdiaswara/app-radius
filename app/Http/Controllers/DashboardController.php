@@ -8,7 +8,9 @@ use App\Models\Radius\Radacct;
 use App\Models\Radius\Radcheck;
 use App\Models\Router;
 use App\Models\ServicePackage;
+use App\Services\SystemMetricsService;
 use Carbon\Carbon;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -17,6 +19,10 @@ use Throwable;
 
 class DashboardController extends Controller
 {
+    public function __construct(
+        private readonly SystemMetricsService $systemMetrics,
+    ) {}
+
     public function index(): Response
     {
         $routers = Router::query()
@@ -209,6 +215,15 @@ class DashboardController extends Controller
             'routers' => $routers,
             'recentSessions' => $recentSessions,
             'branding' => AppSetting::branding(),
+            'systemMetrics' => $this->systemMetrics->collect(useCache: true),
+        ]);
+    }
+
+    public function systemMetrics(): JsonResponse
+    {
+        return response()->json([
+            'ok' => true,
+            'metrics' => $this->systemMetrics->collect(useCache: false),
         ]);
     }
 }

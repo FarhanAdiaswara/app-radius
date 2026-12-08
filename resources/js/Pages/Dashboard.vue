@@ -1,17 +1,24 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { Head, Link } from '@inertiajs/vue3';
 import {
     Activity,
     ArrowDown,
+    ArrowLeftRight,
     ArrowUp,
     ArrowUpRight,
     CheckCircle2,
+    Clock,
+    Cpu,
     Database,
     FileCode2,
     HardDrive,
     Layers,
+    MemoryStick,
+    Pause,
+    Play,
     Radio,
+    RefreshCw,
     Server,
     Users,
     Wand2,
@@ -28,9 +35,94 @@ const props = defineProps({
     routers: { type: Array, default: () => [] },
     recentSessions: { type: Array, default: () => [] },
     branding: { type: Object, default: () => ({ hotspot_name: 'HANS NETWORK' }) },
+    systemMetrics: { type: Object, default: () => null },
 });
 
 const hoveredDay = ref(null);
+const metrics = ref(props.systemMetrics || null);
+const refreshingMetrics = ref(false);
+const liveMetricsEnabled = ref(true);
+let metricsTimer = null;
+
+const fetchSystemMetrics = async ({ silent = true } = {}) => {
+    if (refreshingMetrics.value) return;
+    refreshingMetrics.value = true;
+    try {
+        const res = await fetch('/dashboard/system-metrics', {
+            headers: {
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            credentials: 'same-origin',
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.ok && data?.metrics) {
+            metrics.value = data.metrics;
+        }
+    } catch {
+        // Ignore transient network blips during live polling
+    } finally {
+        refreshingMetrics.value = false;
+    }
+};
+
+const formatUptime = (seconds) => {
+    if (seconds === null || seconds === undefined) return '-';
+    const total = Math.max(0, Math.floor(Number(seconds)));
+    const d = Math.floor(total / 86400);
+    const h = Math.floor((total % 86400) / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const parts = [];
+    if (d > 0) parts.push(`${d}h`);
+    if (h > 0 || d > 0) parts.push(`${h}j`);
+    parts.push(`${m}m`);
+    return parts.join(' ');
+};
+
+const metricTone = (percent, enabled = true) => {
+    if (!enabled) {
+        return {
+            badge: 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400',
+            bar: 'bg-slate-300 dark:bg-slate-700',
+            label: 'Nonaktif',
+        };
+    }
+    const p = Number(percent || 0);
+    if (p >= 85) {
+        return {
+            badge: 'bg-rose-500/12 text-rose-600 dark:text-rose-400',
+            bar: 'bg-gradient-to-r from-rose-500 to-red-600',
+            label: 'Kritis',
+        };
+    }
+    if (p >= 70) {
+        return {
+            badge: 'bg-amber-500/12 text-amber-600 dark:text-amber-400',
+            bar: 'bg-gradient-to-r from-amber-400 to-orange-500',
+            label: 'Tinggi',
+        };
+    }
+    return {
+        badge: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400',
+        bar: 'bg-gradient-to-r from-[#14C3D6] to-[#562FD6]',
+        label: 'Normal',
+    };
+};
+
+onMounted(() => {
+    metricsTimer = setInterval(() => {
+        if (document.hidden || !liveMetricsEnabled.value) return;
+        fetchSystemMetrics({ silent: true });
+    }, 5000);
+});
+
+onBeforeUnmount(() => {
+    if (metricsTimer) {
+        clearInterval(metricsTimer);
+        metricsTimer = null;
+    }
+});
 
 const formatBytes = (bytes) => {
     const val = Number(bytes || 0);
@@ -268,6 +360,213 @@ const quickActions = computed(() => [
                         <ArrowUpRight class="w-3.5 h-3.5 text-slate-300 group-hover:text-emerald-500 transition-colors" />
                     </div>
                 </Link>
+            </div>
+
+            <!-- Row 1.5: Live VM / Server Resource Monitor (CPU, RAM, Disk, Swap) -->
+            <div v-if="metrics" class="air-card p-5 sm:p-6">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#562FD6]/15 to-[#14C3D6]/15 text-[#562FD6] dark:text-[#A78BFA] flex items-center justify-center shrink-0 border border-[#562FD6]/15">
+                            <Cpu class="w-5 h-5" />
+                        </div>
+                        <div class="min-w-0">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h2 class="text-sm sm:text-base font-bold text-[#1B1642] dark:text-white">
+                                    Monitoring Resource Server / VM
+                                </h2>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono bg-[#F6F7FB] dark:bg-[#0E1124] border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 truncate max-w-[200px]">
+                                    {{ metrics.hostname }}
+                                </span>
+                                <span
+                                    v-if="metrics.uptime_seconds !== null && metrics.uptime_seconds !== undefined"
+                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                >
+                                    <Clock class="w-3 h-3" />
+                                    Uptime {{ formatUptime(metrics.uptime_seconds) }}
+                                </span>
+                            </div>
+                            <p class="text-[11px] text-slate-400 mt-0.5 truncate">
+                                {{ metrics.os }} &bull; PHP {{ metrics.php_version }}
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center gap-2 shrink-0">
+                        <button
+                            type="button"
+                            @click="liveMetricsEnabled = !liveMetricsEnabled"
+                            :class="[
+                                'h-8 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer',
+                                liveMetricsEnabled
+                                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0E1124] text-slate-500 dark:text-slate-400',
+                            ]"
+                            :title="liveMetricsEnabled ? 'Jeda pembaruan otomatis 5 detik' : 'Aktifkan pembaruan otomatis 5 detik'"
+                        >
+                            <span
+                                v-if="liveMetricsEnabled"
+                                class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"
+                            />
+                            <Pause v-if="liveMetricsEnabled" class="w-3 h-3" />
+                            <Play v-else class="w-3 h-3" />
+                            <span>{{ liveMetricsEnabled ? 'Live 5d' : 'Dijeda' }}</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            :disabled="refreshingMetrics"
+                            @click="fetchSystemMetrics({ silent: false })"
+                            class="h-8 w-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0E1124] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+                            title="Refresh metrik server sekarang"
+                        >
+                            <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': refreshingMetrics }" />
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 4 Resource Metric Tiles: CPU, RAM, Disk, Swap -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+                    <!-- CPU -->
+                    <div class="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FD] dark:bg-[#0E1124]/70 p-4">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                <Cpu class="w-3.5 h-3.5 text-[#562FD6] dark:text-[#A78BFA]" />
+                                CPU
+                            </span>
+                            <span
+                                class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                                :class="metricTone(metrics.cpu?.percent).badge"
+                            >
+                                {{ metricTone(metrics.cpu?.percent).label }}
+                            </span>
+                        </div>
+                        <div class="mt-2.5 flex items-baseline justify-between gap-2">
+                            <span class="text-2xl font-extrabold tracking-tight text-[#1B1642] dark:text-white font-mono">
+                                {{ Number(metrics.cpu?.percent ?? 0).toFixed(1) }}%
+                            </span>
+                            <span class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                {{ metrics.cpu?.cores ?? 1 }} vCPU
+                            </span>
+                        </div>
+                        <div class="mt-2.5 h-2 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                            <div
+                                class="h-full rounded-full transition-all duration-500"
+                                :class="metricTone(metrics.cpu?.percent).bar"
+                                :style="{ width: `${Math.min(100, Math.max(0, Number(metrics.cpu?.percent ?? 0)))}%` }"
+                            />
+                        </div>
+                        <p class="mt-2 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                            Load: {{ metrics.cpu?.load_1m ?? 0 }} · {{ metrics.cpu?.load_5m ?? 0 }} · {{ metrics.cpu?.load_15m ?? 0 }}
+                        </p>
+                    </div>
+
+                    <!-- RAM -->
+                    <div class="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FD] dark:bg-[#0E1124]/70 p-4">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                <MemoryStick class="w-3.5 h-3.5 text-[#14C3D6]" />
+                                RAM
+                            </span>
+                            <span
+                                class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                                :class="metricTone(metrics.ram?.percent).badge"
+                            >
+                                {{ metricTone(metrics.ram?.percent).label }}
+                            </span>
+                        </div>
+                        <div class="mt-2.5 flex items-baseline justify-between gap-2">
+                            <span class="text-2xl font-extrabold tracking-tight text-[#1B1642] dark:text-white font-mono">
+                                {{ Number(metrics.ram?.percent ?? 0).toFixed(1) }}%
+                            </span>
+                            <span class="text-[11px] font-semibold font-mono text-slate-500 dark:text-slate-400">
+                                {{ formatBytes(metrics.ram?.total_bytes) }}
+                            </span>
+                        </div>
+                        <div class="mt-2.5 h-2 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                            <div
+                                class="h-full rounded-full transition-all duration-500"
+                                :class="metricTone(metrics.ram?.percent).bar"
+                                :style="{ width: `${Math.min(100, Math.max(0, Number(metrics.ram?.percent ?? 0)))}%` }"
+                            />
+                        </div>
+                        <p class="mt-2 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                            Terpakai {{ formatBytes(metrics.ram?.used_bytes) }} · Bebas {{ formatBytes(metrics.ram?.free_bytes) }}
+                        </p>
+                    </div>
+
+                    <!-- DISK -->
+                    <div class="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FD] dark:bg-[#0E1124]/70 p-4">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                <HardDrive class="w-3.5 h-3.5 text-sky-500" />
+                                Disk ({{ metrics.disk?.mount || '/' }})
+                            </span>
+                            <span
+                                class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                                :class="metricTone(metrics.disk?.percent).badge"
+                            >
+                                {{ metricTone(metrics.disk?.percent).label }}
+                            </span>
+                        </div>
+                        <div class="mt-2.5 flex items-baseline justify-between gap-2">
+                            <span class="text-2xl font-extrabold tracking-tight text-[#1B1642] dark:text-white font-mono">
+                                {{ Number(metrics.disk?.percent ?? 0).toFixed(1) }}%
+                            </span>
+                            <span class="text-[11px] font-semibold font-mono text-slate-500 dark:text-slate-400">
+                                {{ formatBytes(metrics.disk?.total_bytes) }}
+                            </span>
+                        </div>
+                        <div class="mt-2.5 h-2 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                            <div
+                                class="h-full rounded-full transition-all duration-500"
+                                :class="metricTone(metrics.disk?.percent).bar"
+                                :style="{ width: `${Math.min(100, Math.max(0, Number(metrics.disk?.percent ?? 0)))}%` }"
+                            />
+                        </div>
+                        <p class="mt-2 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                            Terpakai {{ formatBytes(metrics.disk?.used_bytes) }} · Sisa {{ formatBytes(metrics.disk?.free_bytes) }}
+                        </p>
+                    </div>
+
+                    <!-- SWAP -->
+                    <div class="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-[#F8F9FD] dark:bg-[#0E1124]/70 p-4">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                <ArrowLeftRight class="w-3.5 h-3.5 text-amber-500" />
+                                Swap
+                            </span>
+                            <span
+                                class="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                                :class="metricTone(metrics.swap?.percent, metrics.swap?.enabled).badge"
+                            >
+                                {{ metricTone(metrics.swap?.percent, metrics.swap?.enabled).label }}
+                            </span>
+                        </div>
+                        <div class="mt-2.5 flex items-baseline justify-between gap-2">
+                            <span class="text-2xl font-extrabold tracking-tight text-[#1B1642] dark:text-white font-mono">
+                                {{ metrics.swap?.enabled ? `${Number(metrics.swap?.percent ?? 0).toFixed(1)}%` : 'Off' }}
+                            </span>
+                            <span class="text-[11px] font-semibold font-mono text-slate-500 dark:text-slate-400">
+                                {{ metrics.swap?.enabled ? formatBytes(metrics.swap?.total_bytes) : '0 B' }}
+                            </span>
+                        </div>
+                        <div class="mt-2.5 h-2 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                            <div
+                                class="h-full rounded-full transition-all duration-500"
+                                :class="metricTone(metrics.swap?.percent, metrics.swap?.enabled).bar"
+                                :style="{ width: metrics.swap?.enabled ? `${Math.min(100, Math.max(0, Number(metrics.swap?.percent ?? 0)))}%` : '0%' }"
+                            />
+                        </div>
+                        <p class="mt-2 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                            <template v-if="metrics.swap?.enabled">
+                                Terpakai {{ formatBytes(metrics.swap?.used_bytes) }} · Bebas {{ formatBytes(metrics.swap?.free_bytes) }}
+                            </template>
+                            <template v-else>
+                                Swap tidak dialokasikan di VM/LXC
+                            </template>
+                        </p>
+                    </div>
+                </div>
             </div>
 
             <!-- Row 2: Daily Sessions Chart (8 cols) + Account Distribution Donut (4 cols) -->

@@ -36,6 +36,9 @@ Route::middleware('auth')->group(function () {
 
     Route::get('/', fn () => redirect()->route('dashboard'))->name('home');
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
+    Route::get('/dashboard/system-metrics', [DashboardController::class, 'systemMetrics'])
+        ->middleware('throttle:60,1')
+        ->name('dashboard.system-metrics');
 
     // Admin Account Profile
     Route::get('/profile', [ProfileAccountController::class, 'edit'])->name('profile.edit');

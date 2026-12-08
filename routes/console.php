@@ -1,5 +1,6 @@
 <?php
 
+use App\Services\SessionReconcilerService;
 use App\Services\VpnHubService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -14,6 +15,15 @@ Artisan::command('vpn:sync-pending-profiles', function (VpnHubService $vpnServic
     $this->info("Pending: {$res['pending']} | Synced: {$res['synced']} | Profiles created: {$res['created']}");
 })->purpose('Otomatis push profil RadiusOps ke MikroTik cabang yang baru terhubung lewat VPN');
 
+Artisan::command('radius:reconcile-sessions', function (SessionReconcilerService $reconciler) {
+    $res = $reconciler->reconcile(null, force: true, throttleSeconds: 0);
+    $this->info("Routers checked: {$res['checked_routers']} | Stale closed: {$res['closed_stale']} | Duplicates closed: {$res['closed_duplicates']}");
+})->purpose('Tutup otomatis sesi radacct yang sudah putus di MikroTik Hotspot/PPPoE');
+
 Schedule::command('vpn:sync-pending-profiles')
+    ->everyMinute()
+    ->withoutOverlapping();
+
+Schedule::command('radius:reconcile-sessions')
     ->everyMinute()
     ->withoutOverlapping();

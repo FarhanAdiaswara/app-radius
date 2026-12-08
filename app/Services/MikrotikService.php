@@ -432,22 +432,49 @@ class MikrotikService
                     if (! is_array($hp) || empty($hp['.id']) || strtolower(trim((string) ($hp['name'] ?? ''))) === 'default') {
                         continue;
                     }
-                    $setHs = $client->query(
-                        (new Query('/ip/hotspot/profile/set'))
-                            ->equal('.id', $hp['.id'])
-                            ->equal('use-radius', $wantHotspot ? 'yes' : 'no')
-                    )->read();
+                    $qHs = (new Query('/ip/hotspot/profile/set'))
+                        ->equal('.id', $hp['.id'])
+                        ->equal('use-radius', $wantHotspot ? 'yes' : 'no');
+                    if ($wantHotspot) {
+                        $qHs->equal('radius-accounting', 'yes')
+                            ->equal('radius-interim-update', '00:01:00');
+                    }
+                    $setHs = $client->query($qHs)->read();
                     if (is_array($setHs) && isset($setHs['after']['message'])) {
-                        $client->query(
-                            (new Query('/ip/hotspot/profile/set'))
-                                ->equal('numbers', $hp['.id'])
-                                ->equal('use-radius', $wantHotspot ? 'yes' : 'no')
-                        )->read();
+                        $qHsFallback = (new Query('/ip/hotspot/profile/set'))
+                            ->equal('numbers', $hp['.id'])
+                            ->equal('use-radius', $wantHotspot ? 'yes' : 'no');
+                        if ($wantHotspot) {
+                            $qHsFallback->equal('radius-accounting', 'yes')
+                                ->equal('radius-interim-update', '00:01:00');
+                        }
+                        $client->query($qHsFallback)->read();
                     }
                     if ($wantHotspot) {
                         $hotspotProfilesUpdated++;
                     } else {
                         $hotspotProfilesDisabled++;
+                    }
+                }
+            }
+
+            // Ensure Hotspot Server has keepalive-timeout active when currently disabled ("none")
+            // so clients that disconnect/switch Wi-Fi are automatically logged out by MikroTik
+            if ($wantHotspot) {
+                $hsServers = $client->query(new Query('/ip/hotspot/print'))->read();
+                if (is_array($hsServers)) {
+                    foreach ($hsServers as $hs) {
+                        if (! is_array($hs) || empty($hs['.id'])) {
+                            continue;
+                        }
+                        $ka = strtolower(trim((string) ($hs['keepalive-timeout'] ?? '')));
+                        if ($ka === '' || $ka === 'none' || $ka === '0s' || $ka === '00:00:00') {
+                            $client->query(
+                                (new Query('/ip/hotspot/set'))
+                                    ->equal('.id', $hs['.id'])
+                                    ->equal('keepalive-timeout', '00:01:00')
+                            )->read();
+                        }
                     }
                 }
             }

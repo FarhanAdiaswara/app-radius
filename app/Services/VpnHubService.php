@@ -1006,7 +1006,8 @@ class VpnHubService
         ]);
 
         if (in_array($peer->service_type, ['hotspot', 'both'], true)) {
-            $lines[] = '/ip hotspot profile set [find name!="default"] use-radius=yes';
+            $lines[] = '/ip hotspot profile set [find name!="default"] use-radius=yes radius-accounting=yes radius-interim-update=00:01:00';
+            $lines[] = '/ip hotspot set [find keepalive-timeout=none] keepalive-timeout=00:01:00';
         } else {
             $lines[] = '/ip hotspot profile set [find name!="default"] use-radius=no';
         }

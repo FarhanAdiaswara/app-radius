@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Radius\Radacct;
 use App\Models\Router;
 use App\Services\MikrotikService;
+use App\Services\SessionReconcilerService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -17,6 +18,10 @@ use Throwable;
 
 class SessionController extends Controller
 {
+    public function __construct(
+        private readonly SessionReconcilerService $reconciler,
+    ) {}
+
     public function index(Request $request): Response
     {
         $routers = Router::query()
@@ -25,6 +30,7 @@ class SessionController extends Controller
             ->get();
 
         $selectedRouter = $this->resolveRouter($request, $routers);
+        $this->reconciler->reconcile($selectedRouter, force: false, throttleSeconds: 10);
         $data = $this->collectSessionSnapshot($selectedRouter, $routers->pluck('name', 'host')->all());
 
         return Inertia::render('Radius/Sessions', [
@@ -53,6 +59,9 @@ class SessionController extends Controller
     {
         $routers = Router::query()->orderByDesc('is_active')->orderBy('name')->get();
         $selectedRouter = $this->resolveRouter($request, $routers);
+
+        $forceReconcile = $request->boolean('broadcast') || $request->boolean('force');
+        $this->reconciler->reconcile($selectedRouter, force: $forceReconcile, throttleSeconds: 10);
 
         $snapshot = $this->collectSessionSnapshot($selectedRouter, $routers->pluck('name', 'host')->all());
 

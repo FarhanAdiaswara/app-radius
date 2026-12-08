@@ -346,10 +346,10 @@ defineExpose({ focus });
                             ]"
                         >
                             <div class="min-w-0 flex-1">
-                                <div class="flex items-center gap-2 min-w-0">
+                                <div class="flex items-center justify-between gap-2 min-w-0">
                                     <span
                                         :class="[
-                                            'truncate',
+                                            'truncate min-w-0 flex-1',
                                             size === 'xs' || size === 'sm' ? 'text-xs' : 'text-[13px]',
                                             opt.value === modelValue ? 'font-bold' : 'font-medium',
                                         ]"
@@ -358,13 +358,15 @@ defineExpose({ focus });
                                     </span>
                                     <span
                                         v-if="opt.badge"
-                                        class="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold shrink-0 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300"
+                                        :title="opt.badge"
+                                        class="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold max-w-[48%] truncate shrink-0 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300"
                                     >
                                         {{ opt.badge }}
                                     </span>
                                 </div>
                                 <div
                                     v-if="opt.description"
+                                    :title="opt.description"
                                     class="text-[11px] text-slate-400 dark:text-slate-400 truncate mt-0.5"
                                 >
                                     {{ opt.description }}

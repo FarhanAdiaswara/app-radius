@@ -165,13 +165,24 @@ const exportCsv = () => {
     window.location.href = '/radius/pppoe-users/export-csv';
 };
 
+const shortRateLimit = (rate) => {
+    const raw = String(rate || '').trim();
+    if (!raw) return '';
+    return raw.split(/\s+/)[0] || raw;
+};
+
 const profileFilterOptions = computed(() => [
     { value: '', label: 'Semua Profile PPPoE' },
-    ...props.profiles.map((p) => ({
-        value: p.name,
-        label: p.name,
-        badge: p.rate_limit || '',
-    })),
+    ...props.profiles.map((p) => {
+        const fullRate = String(p.rate_limit || '').trim();
+        const shortRate = shortRateLimit(fullRate);
+        return {
+            value: p.name,
+            label: p.name,
+            badge: shortRate,
+            description: fullRate && fullRate !== shortRate ? fullRate : '',
+        };
+    }),
 ]);
 
 const statusFilterOptions = [
@@ -182,12 +193,17 @@ const statusFilterOptions = [
 
 const profileFormOptions = computed(() => [
     { value: '', label: 'Pilih Profile PPPoE' },
-    ...props.profiles.map((p) => ({
-        value: p.id,
-        label: p.name,
-        badge: p.rate_limit || 'Unlimited',
-        description: p.remote_pool ? `Pool: ${p.remote_pool}` : 'Ikut pool default profile',
-    })),
+    ...props.profiles.map((p) => {
+        const fullRate = String(p.rate_limit || '').trim();
+        const shortRate = shortRateLimit(fullRate) || 'Unlimited';
+        const poolText = p.remote_pool ? `Pool: ${p.remote_pool}` : 'Ikut pool default profile';
+        return {
+            value: p.id,
+            label: p.name,
+            badge: shortRate,
+            description: fullRate && fullRate !== shortRate ? `${fullRate} • ${poolText}` : poolText,
+        };
+    }),
 ]);
 </script>
 
@@ -267,7 +283,7 @@ const profileFormOptions = computed(() => [
                             v-model="selectedProfile"
                             :options="profileFilterOptions"
                             size="sm"
-                            :menu-min-width="210"
+                            :menu-min-width="260"
                             trigger-class="!bg-slate-50 dark:!bg-[#1a2238]"
                         />
                     </div>

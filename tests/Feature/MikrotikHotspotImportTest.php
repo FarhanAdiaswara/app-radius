@@ -53,6 +53,13 @@ class MikrotikHotspotImportTest extends TestCase
             $table->string('groupname')->default('');
             $table->integer('priority')->default(1);
         });
+
+        Schema::connection('radius')->create('radacct', function (Blueprint $table) {
+            $table->increments('radacctid');
+            $table->string('username')->default('');
+            $table->dateTime('acctstarttime')->nullable();
+            $table->dateTime('acctstoptime')->nullable();
+        });
     }
 
     public function test_guest_cannot_access_mikrotik_import_endpoints(): void
@@ -197,10 +204,10 @@ class MikrotikHotspotImportTest extends TestCase
             'is_active' => true,
         ]);
 
-        // Generate 600 MikroTik users across 2 different MikroTik profiles (> old 500 cap)
+        // Generate 2,000 MikroTik users across 2 different MikroTik profiles (verifies no 500 cap on import OR index page)
         $bulkUsers = [];
-        for ($i = 1; $i <= 600; $i++) {
-            $isMonthly = $i > 550;
+        for ($i = 1; $i <= 2000; $i++) {
+            $isMonthly = $i > 1800;
             $bulkUsers[] = [
                 'mikrotik_id' => '*'.$i,
                 'username' => sprintf('MTUSER%04d', $i),
@@ -226,7 +233,8 @@ class MikrotikHotspotImportTest extends TestCase
         $res->assertRedirect();
         $res->assertSessionHas('success');
 
-        $this->assertSame(600, Voucher::count());
+        $this->assertSame(2000, Voucher::count());
+        $this->assertSame(2000, Radcheck::where('attribute', 'Cleartext-Password')->count());
         $this->assertDatabaseHas('vouchers', [
             'username' => 'MTUSER0001',
             'profile' => 'RADIUS-6Jam',
@@ -234,12 +242,18 @@ class MikrotikHotspotImportTest extends TestCase
             'rate_limit' => '3M/3M',
         ]);
         $this->assertDatabaseHas('vouchers', [
-            'username' => 'MTUSER0600',
+            'username' => 'MTUSER2000',
             'profile' => 'RADIUS-Bulanan',
             'validity' => '30d',
             'rate_limit' => '10M/10M',
         ]);
         $this->assertSame('RADIUS-6Jam', Radusergroup::where('username', 'MTUSER0001')->value('groupname'));
-        $this->assertSame('RADIUS-Bulanan', Radusergroup::where('username', 'MTUSER0600')->value('groupname'));
+        $this->assertSame('RADIUS-Bulanan', Radusergroup::where('username', 'MTUSER2000')->value('groupname'));
+
+        // Verify /radius/users displays all 2,000 imported users (not truncated to 500)
+        $indexRes = $this->actingAs($admin)->get('/radius/users');
+        $indexRes->assertOk();
+        $props = $indexRes->original->getData()['page']['props'];
+        $this->assertCount(2000, $props['users']);
     }
 }

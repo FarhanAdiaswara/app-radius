@@ -58,7 +58,7 @@ class VoucherController extends Controller
             });
         }
 
-        $localVouchers = $query->limit(500)->get([
+        $localVouchers = $query->get([
             'id',
             'username',
             'password',
@@ -88,8 +88,14 @@ class VoucherController extends Controller
             // Fetch external FreeRADIUS radcheck users first so we can scope ALL radcheck/radusergroup/radacct queries
             if ($batch === '') {
                 $knownMap = [];
-                foreach ($localVouchers as $v) {
-                    $knownMap[strtolower($v->username)] = true;
+                if ($profileFilter === '' && $search === '') {
+                    foreach ($localVouchers as $v) {
+                        $knownMap[strtolower($v->username)] = true;
+                    }
+                } else {
+                    foreach (Voucher::query()->pluck('username')->all() as $localU) {
+                        $knownMap[strtolower((string) $localU)] = true;
+                    }
                 }
                 foreach (PppoeUser::query()->pluck('username')->all() as $pppoeU) {
                     $knownMap[strtolower((string) $pppoeU)] = true;
@@ -244,7 +250,7 @@ class VoucherController extends Controller
             ->selectRaw('batch_code, comment, profile, COUNT(*) as total, SUM(CASE WHEN synced_to_radius = 1 THEN 1 ELSE 0 END) as synced_count, MAX(created_at) as created_at')
             ->groupBy('batch_code', 'comment', 'profile')
             ->orderByDesc('created_at')
-            ->limit(50)
+            ->limit(250)
             ->get();
 
         $packages = ServicePackage::query()
@@ -810,6 +816,10 @@ class VoucherController extends Controller
 
     public function syncRadius(Request $request): RedirectResponse
     {
+        if (function_exists('set_time_limit')) {
+            @set_time_limit(0);
+        }
+
         $batch = trim((string) $request->input('batch', ''));
 
         $query = Voucher::query()->where('synced_to_radius', false);
@@ -817,7 +827,7 @@ class VoucherController extends Controller
             $query->where('batch_code', $batch);
         }
 
-        $vouchers = $query->limit(500)->get();
+        $vouchers = $query->get();
         if ($vouchers->isEmpty()) {
             return redirect()
                 ->route('radius.users', $batch ? ['batch' => $batch] : [])
@@ -856,7 +866,7 @@ class VoucherController extends Controller
         $router = Router::query()->findOrFail($validated['router_id']);
 
         try {
-            $mtUsers = MikrotikService::fromRouter($router, maxTimeout: 8)->getHotspotUsers();
+            $mtUsers = MikrotikService::fromRouter($router, maxTimeout: 20)->getHotspotUsers();
         } catch (Throwable $e) {
             return response()->json([
                 'ok' => false,
@@ -1075,7 +1085,7 @@ class VoucherController extends Controller
         $removedFromMt = 0;
         if ($removeFromMikrotik && ! empty($importedMikrotikIds) && ! app()->runningUnitTests()) {
             try {
-                $removedFromMt = MikrotikService::fromRouter($router, maxTimeout: 15)
+                $removedFromMt = MikrotikService::fromRouter($router, maxTimeout: 60)
                     ->removeHotspotUsers($importedMikrotikIds);
             } catch (Throwable $e) {
                 $warnings[] = 'gagal menghapus user lokal di MikroTik ('.$e->getMessage().')';
@@ -1146,7 +1156,7 @@ class VoucherController extends Controller
                 $query->where(fn ($q) => $q->where('batch_code', $batch)->orWhere('comment', $batch));
             }
 
-            $candidates = $query->limit(500)->get();
+            $candidates = $query->get();
 
             // Exclude vouchers that have already been used (logged in via radacct or marked with Expiration in radcheck)
             $usedMap = $this->detectUsedUsernames($candidates);
@@ -1171,9 +1181,11 @@ class VoucherController extends Controller
         }
 
         if ($vouchers->isNotEmpty()) {
-            Voucher::query()
-                ->whereIn('id', $vouchers->pluck('id'))
-                ->update(['printed_at' => now()]);
+            foreach (array_chunk($vouchers->pluck('id')->all(), 500) as $idChunk) {
+                Voucher::query()
+                    ->whereIn('id', $idChunk)
+                    ->update(['printed_at' => now()]);
+            }
         }
 
         $templateHtml = $activeTemplate?->html_content ?? '';
@@ -1225,38 +1237,40 @@ class VoucherController extends Controller
 
         try {
             // 1. Any user with Expiration attribute in radcheck has already started/expired
-            $expUsers = Radcheck::query()
-                ->whereIn('username', $usernames)
-                ->where('attribute', 'Expiration')
-                ->pluck('username')
-                ->all();
+            foreach (array_chunk($usernames, 500) as $uChunk) {
+                $expUsers = Radcheck::query()
+                    ->whereIn('username', $uChunk)
+                    ->where('attribute', 'Expiration')
+                    ->pluck('username')
+                    ->all();
 
-            foreach ($expUsers as $u) {
-                $used[strtolower((string) $u)] = true;
-            }
-
-            // 2. Any user with a radacct login session after voucher creation is used
-            $acctRows = Radacct::query()
-                ->selectRaw('username, MAX(acctstarttime) as last_login')
-                ->whereIn('username', $usernames)
-                ->whereNotNull('acctstarttime')
-                ->groupBy('username')
-                ->get();
-
-            foreach ($acctRows as $row) {
-                $key = strtolower((string) $row->username);
-                $createdAt = $createdMap[$key] ?? null;
-                if (! $createdAt) {
-                    $used[$key] = true;
-                    continue;
+                foreach ($expUsers as $u) {
+                    $used[strtolower((string) $u)] = true;
                 }
 
-                try {
-                    if (Carbon::parse($row->last_login)->greaterThanOrEqualTo($createdAt->copy()->subSeconds(5))) {
+                // 2. Any user with a radacct login session after voucher creation is used
+                $acctRows = Radacct::query()
+                    ->selectRaw('username, MAX(acctstarttime) as last_login')
+                    ->whereIn('username', $uChunk)
+                    ->whereNotNull('acctstarttime')
+                    ->groupBy('username')
+                    ->get();
+
+                foreach ($acctRows as $row) {
+                    $key = strtolower((string) $row->username);
+                    $createdAt = $createdMap[$key] ?? null;
+                    if (! $createdAt) {
+                        $used[$key] = true;
+                        continue;
+                    }
+
+                    try {
+                        if (Carbon::parse($row->last_login)->greaterThanOrEqualTo($createdAt->copy()->subSeconds(5))) {
+                            $used[$key] = true;
+                        }
+                    } catch (Throwable) {
                         $used[$key] = true;
                     }
-                } catch (Throwable) {
-                    $used[$key] = true;
                 }
             }
         } catch (Throwable) {
@@ -1321,15 +1335,19 @@ class VoucherController extends Controller
 
         if (! empty($usernames)) {
             try {
-                Radcheck::query()->whereIn('username', $usernames)->delete();
-                Radreply::query()->whereIn('username', $usernames)->delete();
-                Radusergroup::query()->whereIn('username', $usernames)->delete();
+                foreach (array_chunk($usernames, 500) as $uChunk) {
+                    Radcheck::query()->whereIn('username', $uChunk)->delete();
+                    Radreply::query()->whereIn('username', $uChunk)->delete();
+                    Radusergroup::query()->whereIn('username', $uChunk)->delete();
+                }
             } catch (Throwable) {
                 // Non-fatal
             }
         }
 
-        Voucher::query()->whereIn('id', $vouchers->pluck('id'))->delete();
+        foreach (array_chunk($vouchers->pluck('id')->all(), 500) as $idChunk) {
+            Voucher::query()->whereIn('id', $idChunk)->delete();
+        }
 
         return redirect()
             ->route('radius.users')

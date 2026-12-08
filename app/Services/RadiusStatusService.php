@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Radius\Radacct;
 use App\Models\Radius\Radcheck;
+use App\Models\Radius\Radpostauth;
 use App\Models\Radius\Radreply;
 use App\Models\Radius\Radusergroup;
 use App\Models\Router;
@@ -158,16 +159,34 @@ class RadiusStatusService
             }
             $result['validity'] = $validityStr;
 
-            // Compute expiration dynamically from first radacct login + validity if Expiration attribute not set
+            // Compute expiration dynamically from first radacct/radpostauth login + validity if Expiration attribute not set
             $firstAcctQuery = Radacct::query()
                 ->where('username', $uname)
                 ->whereNotNull('acctstarttime');
 
             if ($voucher?->created_at) {
-                $firstAcctQuery->where('acctstarttime', '>=', $voucher->created_at->copy()->subSeconds(5));
+                $firstAcctQuery->where('acctstarttime', '>=', $voucher->created_at->copy()->subSeconds(60));
             }
 
             $firstLogin = $firstAcctQuery->min('acctstarttime');
+
+            if (! $firstLogin) {
+                try {
+                    $postAuthQuery = Radpostauth::query()
+                        ->where('username', $uname)
+                        ->where('reply', 'Access-Accept')
+                        ->whereNotNull('authdate');
+
+                    if ($voucher?->created_at) {
+                        $postAuthQuery->where('authdate', '>=', $voucher->created_at->copy()->subSeconds(60));
+                    }
+
+                    $firstLogin = $postAuthQuery->min('authdate');
+                } catch (Throwable) {
+                    // Optional table
+                }
+            }
+
             if ($firstLogin) {
                 $firstCarbon = Carbon::parse($firstLogin);
                 $result['first_login_at'] = $firstCarbon->toIso8601String();
@@ -278,7 +297,8 @@ class RadiusStatusService
     }
 
     /**
-     * Parse Mikhmon/RADIUS validity notation (e.g. 30d, 12h, 30m, 1w, 1d12h) into seconds.
+     * Parse Mikhmon/RADIUS/Indonesian validity notation into seconds.
+     * Supports: 30d, 5h, 30m, 1w, 1d12h, "5 jam", "5j", "30 menit", "1 hari", "1 minggu", "1 bulan", "05:00:00".
      */
     public static function validityToSeconds(?string $validity): int
     {
@@ -292,15 +312,25 @@ class RadiusStatusService
         }
 
         $total = 0;
-        if (preg_match_all('/(\d+)\s*([wdhms])/', $str, $matches, PREG_SET_ORDER)) {
+
+        // 1. Parse HH:MM:SS clock format (e.g. "05:00:00" or "1d 05:00:00")
+        if (preg_match('/(\d{1,3}):(\d{1,2}):(\d{1,2})/', $str, $clock)) {
+            $total += ((int) $clock[1] * 3600) + ((int) $clock[2] * 60) + (int) $clock[3];
+            $str = trim(str_replace($clock[0], ' ', $str));
+        }
+
+        // 2. Parse numeric + unit tokens (English, shorthand, and Indonesian; supports compact forms like "1d12h")
+        if ($str !== '' && preg_match_all('/(\d+)\s*(bulan|bln|months?|mo|minggu|mgg|weeks?|wks?|hari|days?|jam|hours?|hrs?|menit|mnt|minutes?|mins?|detik|dtk|seconds?|secs?|[wdhjms])(?![a-z])/i', $str, $matches, PREG_SET_ORDER)) {
             foreach ($matches as $m) {
                 $num = (int) $m[1];
-                $total += match ($m[2]) {
-                    'w' => $num * 604800,
-                    'd' => $num * 86400,
-                    'h' => $num * 3600,
-                    'm' => $num * 60,
-                    's' => $num,
+                $unit = strtolower($m[2]);
+                $total += match (true) {
+                    in_array($unit, ['bulan', 'bln', 'month', 'months', 'mo'], true) => $num * 2592000,
+                    in_array($unit, ['minggu', 'mgg', 'week', 'weeks', 'wk', 'wks', 'w'], true) => $num * 604800,
+                    in_array($unit, ['hari', 'day', 'days', 'd'], true) => $num * 86400,
+                    in_array($unit, ['jam', 'hour', 'hours', 'hr', 'hrs', 'h', 'j'], true) => $num * 3600,
+                    in_array($unit, ['menit', 'mnt', 'minute', 'minutes', 'min', 'mins', 'm'], true) => $num * 60,
+                    in_array($unit, ['detik', 'dtk', 'second', 'seconds', 'sec', 'secs', 's'], true) => $num,
                     default => 0,
                 };
             }

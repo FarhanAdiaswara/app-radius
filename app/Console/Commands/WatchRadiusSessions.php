@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Events\RadiusSessionUpdated;
 use App\Http\Controllers\Radius\SessionController;
 use App\Services\SessionReconcilerService;
+use App\Services\VoucherExpirationService;
 use Illuminate\Console\Command;
 use Throwable;
 
@@ -12,15 +13,19 @@ class WatchRadiusSessions extends Command
 {
     protected $signature = 'radius:watch-sessions {--interval=2 : Polling interval in seconds}';
 
-    protected $description = 'Watch FreeRADIUS radacct changes, reconcile stale MikroTik sessions, and broadcast realtime updates over Laravel Reverb';
+    protected $description = 'Watch FreeRADIUS radacct changes, reconcile stale MikroTik sessions, auto-expire vouchers, and broadcast realtime updates over Laravel Reverb';
 
-    public function handle(SessionController $controller, SessionReconcilerService $reconciler): int
-    {
+    public function handle(
+        SessionController $controller,
+        SessionReconcilerService $reconciler,
+        VoucherExpirationService $expirationService,
+    ): int {
         $interval = max(1, (int) $this->option('interval'));
-        $this->info("Watching FreeRADIUS radacct every {$interval}s (auto-reconciling stale MikroTik sessions every 10s) and broadcasting via Reverb...");
+        $this->info("Watching FreeRADIUS radacct every {$interval}s (auto-reconciling stale sessions every 10s, auto-expiring vouchers every 30s)...");
 
         $lastSignature = null;
         $lastReconcileAt = 0.0;
+        $lastExpireCheckAt = 0.0;
 
         while (true) {
             try {
@@ -35,6 +40,21 @@ class WatchRadiusSessions extends Command
                             '[%s] Auto-closed %d stale/duplicate radacct session(s)',
                             now()->format('H:i:s'),
                             $closedTotal
+                        ));
+                    }
+                }
+
+                // Mark newly-used vouchers' Expiration in FreeRADIUS and auto-remove expired vouchers every 30s
+                if (($now - $lastExpireCheckAt) >= 30.0) {
+                    $exp = $expirationService->process(removeExpired: true, kickOnline: true, throttleSeconds: 0);
+                    $lastExpireCheckAt = $now;
+                    if (($exp['marked'] ?? 0) > 0 || ($exp['removed'] ?? 0) > 0) {
+                        $this->line(sprintf(
+                            '[%s] Auto-expire: marked=%d, removed=%d, kicked=%d',
+                            now()->format('H:i:s'),
+                            $exp['marked'] ?? 0,
+                            $exp['removed'] ?? 0,
+                            $exp['kicked'] ?? 0
                         ));
                     }
                 }

@@ -17,6 +17,7 @@ use App\Models\VoucherTemplate;
 use App\Services\MikrotikService;
 use App\Services\RadiusStatusService;
 use App\Services\TemplateSanitizer;
+use App\Services\VoucherExpirationService;
 use App\Services\VoucherRenderer;
 use Carbon\Carbon;
 use Illuminate\Contracts\View\View;
@@ -31,6 +32,10 @@ use Throwable;
 
 class VoucherController extends Controller
 {
+    public function __construct(
+        private readonly VoucherExpirationService $expirationService,
+    ) {}
+
     public function index(Request $request): Response
     {
         $batch = trim((string) $request->query('batch', ''));
@@ -81,7 +86,15 @@ class VoucherController extends Controller
         $firstLoginMap = [];
         $externalRows = [];
 
+        $packagesByName = ServicePackage::query()
+            ->where('service_type', 'hotspot')
+            ->get()
+            ->keyBy('name');
+
+        $clock = ['radius_now' => Carbon::now(), 'to_app_seconds' => 0];
+
         try {
+            $clock = $this->expirationService->getRadiusClockContext();
             $localUsernames = $localVouchers->pluck('username')->all();
             $radUsers = collect();
 
@@ -135,17 +148,15 @@ class VoucherController extends Controller
             }
 
             if (! empty($localUsernames)) {
-                foreach (array_chunk($localUsernames, 500) as $uChunk) {
-                    $firstLogins = Radacct::query()
-                        ->selectRaw('username, MIN(acctstarttime) as first_login')
-                        ->whereIn('username', $uChunk)
-                        ->whereNotNull('acctstarttime')
-                        ->groupBy('username')
-                        ->pluck('first_login', 'username');
-                    foreach ($firstLogins as $u => $ts) {
-                        $firstLoginMap[strtolower((string) $u)] = $ts;
-                    }
+                $createdMap = [];
+                foreach ($localVouchers as $v) {
+                    $createdMap[strtolower($v->username)] = $v->created_at;
                 }
+                $firstLoginMap = $this->expirationService->getFirstLoginMap(
+                    $localUsernames,
+                    $createdMap,
+                    $clock['to_app_seconds'],
+                );
             }
 
             if ($radUsers->isNotEmpty()) {
@@ -179,6 +190,7 @@ class VoucherController extends Controller
                         'status_label' => isset($onlineMap[$key])
                             ? 'Online'
                             : (isset($expMap[$key]) ? 'Exp: '.$expMap[$key] : 'Unused'),
+                        'expires_label' => isset($expMap[$key]) ? 'Exp: '.$expMap[$key] : null,
                         'is_used' => isset($onlineMap[$key]) || isset($expMap[$key]),
                     ];
                 }
@@ -189,41 +201,72 @@ class VoucherController extends Controller
         }
 
         $users = [];
+        $autoStampExpirations = [];
+        $seenAutoStamp = [];
+        $radiusNow = $clock['radius_now'];
+        $toAppSeconds = $clock['to_app_seconds'];
 
         foreach ($localVouchers as $v) {
             $key = strtolower($v->username);
+            $pkg = $packagesByName->get($v->profile);
+            $expireMode = $pkg?->expire_mode ?: 'rem';
+            $effectiveValidity = $v->validity ?: $pkg?->validity;
+            $validSeconds = ! in_array($expireMode, ['unlimited', 'none'], true)
+                ? RadiusStatusService::validityToSeconds($effectiveValidity)
+                : 0;
+
+            $expAtRadius = null;
+            $rawExpFallback = null;
+
+            if (isset($expMap[$key]) && $expMap[$key] !== '') {
+                try {
+                    $expAtRadius = Carbon::parse($expMap[$key]);
+                } catch (Throwable) {
+                    $rawExpFallback = $expMap[$key];
+                }
+            } elseif (isset($firstLoginMap[$key]) && $validSeconds > 0) {
+                try {
+                    $expAtRadius = Carbon::parse($firstLoginMap[$key])->addSeconds($validSeconds);
+                    if ($radiusConnected && ! isset($seenAutoStamp[$key])) {
+                        $seenAutoStamp[$key] = true;
+                        $autoStampExpirations[] = [
+                            'username' => $v->username,
+                            'attribute' => 'Expiration',
+                            'op' => ':=',
+                            'value' => $expAtRadius->format('d M Y H:i:s'),
+                        ];
+                    }
+                } catch (Throwable) {
+                    $expAtRadius = null;
+                }
+            }
+
+            $isExpired = $expAtRadius !== null && $expAtRadius->lte($radiusNow);
+            $displayExpAt = $expAtRadius?->copy()->addSeconds($toAppSeconds);
+            $expiresLabel = $expAtRadius !== null
+                ? ($isExpired ? 'Expired' : 'Exp: '.$displayExpAt->format('d M H:i'))
+                : ($rawExpFallback !== null ? 'Exp: '.$rawExpFallback : null);
+
             $statusType = 'unused';
             $statusLabel = 'Unused';
 
             if (isset($onlineMap[$key])) {
                 $statusType = 'online';
                 $statusLabel = 'Online';
-            } elseif (isset($expMap[$key]) && $expMap[$key] !== '') {
-                try {
-                    $expAt = Carbon::parse($expMap[$key]);
-                    if ($expAt->isPast()) {
-                        $statusType = 'expired';
-                        $statusLabel = 'Expired';
-                    } else {
-                        $statusType = 'exp';
-                        $statusLabel = 'Exp: '.$expAt->format('d M H:i');
-                    }
-                } catch (Throwable) {
+            } elseif ($expAtRadius !== null) {
+                if ($isExpired) {
+                    $statusType = 'expired';
+                    $statusLabel = 'Expired';
+                } else {
                     $statusType = 'exp';
-                    $statusLabel = $expMap[$key];
+                    $statusLabel = 'Exp: '.$displayExpAt->format('d M H:i');
                 }
-            } elseif (isset($firstLoginMap[$key]) && $v->validity) {
-                $sec = RadiusStatusService::validityToSeconds($v->validity);
-                if ($sec > 0) {
-                    $expAt = Carbon::parse($firstLoginMap[$key])->addSeconds($sec);
-                    if ($expAt->isPast()) {
-                        $statusType = 'expired';
-                        $statusLabel = 'Expired';
-                    } else {
-                        $statusType = 'exp';
-                        $statusLabel = 'Exp: '.$expAt->format('d M H:i');
-                    }
-                }
+            } elseif ($rawExpFallback !== null) {
+                $statusType = 'exp';
+                $statusLabel = $rawExpFallback;
+            } elseif (isset($firstLoginMap[$key])) {
+                $statusType = 'used';
+                $statusLabel = 'Terpakai';
             }
 
             $users[] = [
@@ -232,7 +275,7 @@ class VoucherController extends Controller
                 'password' => $v->password,
                 'user_mode' => $v->user_mode,
                 'profile' => $v->profile ?: '-',
-                'validity' => $v->validity,
+                'validity' => $effectiveValidity,
                 'rate_limit' => $v->rate_limit,
                 'price' => (float) $v->price,
                 'batch_code' => $v->batch_code,
@@ -240,8 +283,20 @@ class VoucherController extends Controller
                 'synced_to_radius' => (bool) $v->synced_to_radius,
                 'status_type' => $statusType,
                 'status_label' => $statusLabel,
+                'expires_label' => $expiresLabel,
                 'is_used' => $statusType !== 'unused' || isset($firstLoginMap[$key]),
             ];
+        }
+
+        // Automatically persist newly detected Expiration timestamps into radcheck so FreeRADIUS enforces wall-clock expiry immediately
+        if ($radiusConnected && ! empty($autoStampExpirations)) {
+            try {
+                foreach (array_chunk($autoStampExpirations, 500) as $chunk) {
+                    Radcheck::insert($chunk);
+                }
+            } catch (Throwable) {
+                // Non-fatal — scheduler/watcher will retry
+            }
         }
 
         $users = array_merge($users, $externalRows);
@@ -578,189 +633,31 @@ class VoucherController extends Controller
     }
 
     /**
-     * Compute wall-clock Expiration from first radacct login and remove expired users (Check Expired button).
+     * Compute wall-clock Expiration from first radacct/radpostauth login and remove expired users (Check Expired button).
      */
     public function checkExpired(): RedirectResponse
     {
-        $marked = 0;
-        $removed = 0;
-        $kicked = 0;
+        $res = $this->expirationService->process(removeExpired: true, kickOnline: true, throttleSeconds: 0);
 
-        try {
-            $profiles = ServicePackage::query()->get()->keyBy('name');
-            $vouchers = Voucher::query()->get();
-
-            if ($vouchers->isEmpty()) {
-                return redirect()
-                    ->route('radius.users')
-                    ->with('success', 'Tidak ada user expired saat ini.');
-            }
-
-            $allUsernames = $vouchers->pluck('username')->unique()->values()->all();
-
-            // 1. Preload all existing Expiration attributes in bulk (no N+1)
-            $expMap = [];
-            foreach (array_chunk($allUsernames, 500) as $uChunk) {
-                $expRows = Radcheck::query()
-                    ->where('attribute', 'Expiration')
-                    ->whereIn('username', $uChunk)
-                    ->get(['username', 'value']);
-
-                foreach ($expRows as $er) {
-                    $expMap[strtolower((string) $er->username)] = trim((string) $er->value);
-                }
-            }
-
-            // 2. Preload login timestamps only for vouchers missing Expiration in bulk (no N+1)
-            $needLoginCheck = [];
-            foreach ($vouchers as $voucher) {
-                $key = strtolower($voucher->username);
-                if (! isset($expMap[$key]) || $expMap[$key] === '') {
-                    $needLoginCheck[] = $voucher->username;
-                }
-            }
-            $needLoginCheck = array_values(array_unique($needLoginCheck));
-
-            $loginTimesByUser = [];
-            if (! empty($needLoginCheck)) {
-                foreach (array_chunk($needLoginCheck, 500) as $uChunk) {
-                    $acctRows = Radacct::query()
-                        ->whereIn('username', $uChunk)
-                        ->whereNotNull('acctstarttime')
-                        ->orderBy('acctstarttime')
-                        ->get(['username', 'acctstarttime']);
-
-                    foreach ($acctRows as $ar) {
-                        $loginTimesByUser[strtolower((string) $ar->username)][] = $ar->acctstarttime;
-                    }
-                }
-            }
-
-            // 3. Evaluate all vouchers in memory (zero DB queries inside loop)
-            $newExpirations = [];
-            $expiredUsernames = [];
-            $expiredIds = [];
-
-            foreach ($vouchers as $voucher) {
-                $profile = $profiles->get($voucher->profile);
-                $expireMode = $profile?->expire_mode ?: 'rem';
-                if (in_array($expireMode, ['unlimited', 'none'], true)) {
-                    continue;
-                }
-                $validity = $voucher->validity ?: $profile?->validity;
-                $validSeconds = RadiusStatusService::validityToSeconds($validity);
-
-                if ($validSeconds <= 0) {
-                    continue;
-                }
-
-                $key = strtolower($voucher->username);
-                $expireAt = null;
-                $needsMark = false;
-
-                if (isset($expMap[$key]) && $expMap[$key] !== '') {
-                    try {
-                        $expireAt = Carbon::parse($expMap[$key]);
-                    } catch (Throwable) {
-                        $expireAt = null;
-                    }
-                } elseif (! empty($loginTimesByUser[$key])) {
-                    $threshold = $voucher->created_at ? $voucher->created_at->copy()->subSeconds(5) : null;
-                    $firstLogin = null;
-                    foreach ($loginTimesByUser[$key] as $ts) {
-                        try {
-                            $parsed = Carbon::parse($ts);
-                            if (! $threshold || $parsed->greaterThanOrEqualTo($threshold)) {
-                                $firstLogin = $parsed;
-                                break;
-                            }
-                        } catch (Throwable) {
-                            continue;
-                        }
-                    }
-
-                    if ($firstLogin) {
-                        $expireAt = $firstLogin->copy()->addSeconds($validSeconds);
-                        $needsMark = true;
-                    }
-                }
-
-                if ($expireAt && $expireAt->isPast() && $expireMode === 'rem') {
-                    $expiredUsernames[] = $voucher->username;
-                    $expiredIds[] = $voucher->id;
-                } elseif ($needsMark && $expireAt) {
-                    $newExpirations[] = [
-                        'username' => $voucher->username,
-                        'attribute' => 'Expiration',
-                        'op' => ':=',
-                        'value' => $expireAt->format('d M Y H:i:s'),
-                    ];
-                }
-            }
-
-            // 4. Bulk insert newly computed Expiration attributes
-            if (! empty($newExpirations)) {
-                foreach (array_chunk($newExpirations, 500) as $chunk) {
-                    Radcheck::insert($chunk);
-                }
-                $marked = count($newExpirations);
-            }
-
-            // 5. Bulk delete expired users from FreeRADIUS + local DB, and kick only online sessions
-            if (! empty($expiredUsernames)) {
-                $onlineExpired = [];
-                foreach (array_chunk($expiredUsernames, 500) as $uChunk) {
-                    $onlineRows = Radacct::query()
-                        ->whereNull('acctstoptime')
-                        ->whereIn('username', $uChunk)
-                        ->pluck('username')
-                        ->all();
-                    $onlineExpired = array_merge($onlineExpired, $onlineRows);
-
-                    Radcheck::query()->whereIn('username', $uChunk)->delete();
-                    Radreply::query()->whereIn('username', $uChunk)->delete();
-                    Radusergroup::query()->whereIn('username', $uChunk)->delete();
-                }
-
-                foreach (array_chunk($expiredIds, 500) as $idChunk) {
-                    Voucher::query()->whereIn('id', $idChunk)->delete();
-                }
-
-                $removed = count($expiredIds);
-                $onlineExpired = array_values(array_unique($onlineExpired));
-
-                if (! empty($onlineExpired)) {
-                    $router = Router::query()->where('is_active', true)->first();
-                    if ($router) {
-                        try {
-                            $mtService = MikrotikService::fromRouter($router);
-                            foreach ($onlineExpired as $onlineUser) {
-                                $kickRes = $mtService->kickActiveSession((string) $onlineUser);
-                                if (! empty($kickRes['kicked'])) {
-                                    $kicked++;
-                                }
-                            }
-                        } catch (Throwable) {
-                            // Router offline — still removed from RADIUS
-                        }
-                    }
-                }
-            }
-        } catch (Throwable $e) {
+        if (! empty($res['error'])) {
             return redirect()
                 ->route('radius.users')
-                ->with('error', 'Check Expired gagal karena database FreeRADIUS tidak dapat dihubungi: '.$e->getMessage());
+                ->with('error', 'Check Expired gagal karena database FreeRADIUS tidak dapat dihubungi: '.$res['error']);
         }
+
+        $removed = (int) ($res['removed'] ?? 0);
+        $kicked = (int) ($res['kicked'] ?? 0);
+        $marked = (int) ($res['marked'] ?? 0);
 
         if ($removed > 0) {
             return redirect()
                 ->route('radius.users')
-                ->with('success', "Pembersihan selesai: {$removed} user expired dihapus" . ($kicked > 0 ? " ({$kicked} sesi aktif diputus di MikroTik)." : '.'));
+                ->with('success', "Pembersihan selesai: {$removed} user expired dihapus".($kicked > 0 ? " ({$kicked} sesi aktif diputus di MikroTik)." : '.'));
         }
 
         return redirect()
             ->route('radius.users')
-            ->with('success', 'Tidak ada user expired saat ini.' . ($marked > 0 ? " ({$marked} user aktif ditandai waktu expired-nya.)" : ''));
+            ->with('success', 'Tidak ada user expired saat ini.'.($marked > 0 ? " ({$marked} user aktif ditandai waktu expired-nya.)" : ''));
     }
 
     /**
@@ -1125,9 +1022,9 @@ class VoucherController extends Controller
 
         $validated = $request->validate([
             'mode' => ['required', 'in:comment,profile'],
-            'source_comments' => ['required_if:mode,comment', 'array', 'min:1'],
+            'source_comments' => ['exclude_unless:mode,comment', 'required', 'array', 'min:1'],
             'source_comments.*' => ['string', 'max:200'],
-            'source_profiles' => ['required_if:mode,profile', 'array', 'min:1'],
+            'source_profiles' => ['exclude_unless:mode,profile', 'required', 'array', 'min:1'],
             'source_profiles.*' => ['string', 'max:120'],
             'target_package_id' => ['required', 'integer', 'exists:service_packages,id'],
             'only_unused' => ['boolean'],
@@ -1364,60 +1261,7 @@ class VoucherController extends Controller
      */
     private function detectUsedUsernames($vouchers): array
     {
-        if ($vouchers->isEmpty()) {
-            return [];
-        }
-
-        $used = [];
-        $usernames = $vouchers->pluck('username')->unique()->values()->all();
-        $createdMap = [];
-        foreach ($vouchers as $v) {
-            $createdMap[strtolower($v->username)] = $v->created_at;
-        }
-
-        try {
-            // 1. Any user with Expiration attribute in radcheck has already started/expired
-            foreach (array_chunk($usernames, 500) as $uChunk) {
-                $expUsers = Radcheck::query()
-                    ->whereIn('username', $uChunk)
-                    ->where('attribute', 'Expiration')
-                    ->pluck('username')
-                    ->all();
-
-                foreach ($expUsers as $u) {
-                    $used[strtolower((string) $u)] = true;
-                }
-
-                // 2. Any user with a radacct login session after voucher creation is used
-                $acctRows = Radacct::query()
-                    ->selectRaw('username, MAX(acctstarttime) as last_login')
-                    ->whereIn('username', $uChunk)
-                    ->whereNotNull('acctstarttime')
-                    ->groupBy('username')
-                    ->get();
-
-                foreach ($acctRows as $row) {
-                    $key = strtolower((string) $row->username);
-                    $createdAt = $createdMap[$key] ?? null;
-                    if (! $createdAt) {
-                        $used[$key] = true;
-                        continue;
-                    }
-
-                    try {
-                        if (Carbon::parse($row->last_login)->greaterThanOrEqualTo($createdAt->copy()->subSeconds(5))) {
-                            $used[$key] = true;
-                        }
-                    } catch (Throwable) {
-                        $used[$key] = true;
-                    }
-                }
-            }
-        } catch (Throwable) {
-            // If RADIUS DB is offline, fall back gracefully without crashing print
-        }
-
-        return $used;
+        return $this->expirationService->detectUsedUsernames($vouchers);
     }
 
     public function destroy(Voucher $voucher): RedirectResponse

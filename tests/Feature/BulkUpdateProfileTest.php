@@ -145,6 +145,7 @@ class BulkUpdateProfileTest extends TestCase
         $res = $this->actingAs($admin)->post('/radius/users/bulk-profile', [
             'mode' => 'comment',
             'source_comments' => ['Reseller-A'],
+            'source_profiles' => [],
             'target_package_id' => $newPkg->id,
             'only_unused' => true,
         ]);

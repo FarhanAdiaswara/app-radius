@@ -599,25 +599,30 @@ const submitBulkProfileUpdate = () => {
     }
 
     bulkSubmitting.value = true;
-    router.post(
-        '/radius/users/bulk-profile',
-        {
-            mode: bulkProfileMode.value,
-            source_comments: bulkProfileMode.value === 'comment' ? bulkSelectedComments.value : [],
-            source_profiles: bulkProfileMode.value === 'profile' ? bulkSelectedProfiles.value : [],
-            target_package_id: Number(bulkTargetPackageId.value),
-            only_unused: bulkOnlyUnused.value,
+    const payload = {
+        mode: bulkProfileMode.value,
+        target_package_id: Number(bulkTargetPackageId.value),
+        only_unused: bulkOnlyUnused.value,
+    };
+    if (bulkProfileMode.value === 'comment') {
+        payload.source_comments = bulkSelectedComments.value;
+    } else {
+        payload.source_profiles = bulkSelectedProfiles.value;
+    }
+
+    router.post('/radius/users/bulk-profile', payload, {
+        preserveScroll: true,
+        onSuccess: () => {
+            showBulkProfileModal.value = false;
         },
-        {
-            preserveScroll: true,
-            onSuccess: () => {
-                showBulkProfileModal.value = false;
-            },
-            onFinish: () => {
-                bulkSubmitting.value = false;
-            },
-        }
-    );
+        onError: (errors) => {
+            const firstErr = Object.values(errors || {})[0];
+            toast.error(firstErr ? String(firstErr) : 'Gagal mengubah profile masal. Periksa pilihan Anda.');
+        },
+        onFinish: () => {
+            bulkSubmitting.value = false;
+        },
+    });
 };
 
 // Share to WhatsApp State (supports single voucher & batch share)
@@ -1446,12 +1451,17 @@ const genProfileOptions = computed(() => [
                                 </td>
 
                                 <td class="px-4 py-2.5">
-                                    <span
-                                        v-if="u.status_type === 'online'"
-                                        class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                                    >
-                                        Online
-                                    </span>
+                                    <div v-if="u.status_type === 'online'" class="inline-flex items-center gap-1.5">
+                                        <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                            Online
+                                        </span>
+                                        <span
+                                            v-if="u.expires_label"
+                                            class="font-mono text-[11px] text-amber-600 dark:text-amber-300"
+                                        >
+                                            {{ u.expires_label }}
+                                        </span>
+                                    </div>
                                     <span
                                         v-else-if="u.status_type === 'expired'"
                                         class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-rose-500/15 text-rose-600 dark:text-rose-400"
@@ -1463,6 +1473,12 @@ const genProfileOptions = computed(() => [
                                         class="font-mono text-amber-600 dark:text-amber-300"
                                     >
                                         {{ u.status_label }}
+                                    </span>
+                                    <span
+                                        v-else-if="u.status_type === 'used'"
+                                        class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                                    >
+                                        Terpakai
                                     </span>
                                     <span v-else class="text-slate-500 dark:text-slate-400">
                                         Unused

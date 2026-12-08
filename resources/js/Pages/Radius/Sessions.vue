@@ -24,6 +24,7 @@ import { initEcho } from '../../echo';
 import { useConfirm } from '../../Composables/useConfirm';
 import { useTablePagination } from '../../Composables/useTablePagination';
 import { useToast } from '../../Composables/useToast';
+import { getCsrfHeaders } from '../../Utils/csrf';
 
 const { confirm: confirmDialog } = useConfirm();
 const toast = useToast();
@@ -160,9 +161,6 @@ const {
     resetOn: [searchQuery, serviceFilter],
 });
 
-const csrfToken = () =>
-    document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
-
 const showNotice = (type, message) => {
     if (!message) return;
     if (type === 'success') toast.success(message);
@@ -249,7 +247,7 @@ const deleteHistoryRow = async (item) => {
             method: 'DELETE',
             headers: {
                 Accept: 'application/json',
-                'X-CSRF-TOKEN': csrfToken(),
+                ...getCsrfHeaders(),
                 'X-Requested-With': 'XMLHttpRequest',
             },
             credentials: 'same-origin',
@@ -284,7 +282,7 @@ const clearAllHistory = async () => {
             method: 'DELETE',
             headers: {
                 Accept: 'application/json',
-                'X-CSRF-TOKEN': csrfToken(),
+                ...getCsrfHeaders(),
                 'X-Requested-With': 'XMLHttpRequest',
             },
             credentials: 'same-origin',
@@ -382,7 +380,7 @@ const executeKick = async () => {
             headers: {
                 'Content-Type': 'application/json',
                 Accept: 'application/json',
-                'X-CSRF-TOKEN': csrfToken(),
+                ...getCsrfHeaders(),
                 'X-Requested-With': 'XMLHttpRequest',
             },
             credentials: 'same-origin',

@@ -136,6 +136,9 @@ class SecurityHardeningTest extends TestCase
 
     public function test_security_headers_are_present_and_status_iframe_is_allowed(): void
     {
+        config()->set('database.connections.radius', ['driver' => 'sqlite', 'database' => ':memory:']);
+        \Illuminate\Support\Facades\DB::purge('radius');
+
         $loginRes = $this->get('/login');
         $loginRes->assertHeader('X-Content-Type-Options', 'nosniff');
         $loginRes->assertHeader('X-Frame-Options', 'SAMEORIGIN');
@@ -192,5 +195,136 @@ class SecurityHardeningTest extends TestCase
 
         $this->assertStringContainsString("'=cmd|", $csv);
         $this->assertStringNotContainsString(',"=cmd|', $csv);
+    }
+
+    public function test_inertia_shares_fresh_csrf_token_after_login_session_regeneration(): void
+    {
+        RateLimiter::clear('login:acct:qc_admin|127.0.0.1');
+        RateLimiter::clear('login:ip:127.0.0.1');
+
+        User::factory()->create([
+            'username' => 'qc_admin',
+            'email' => 'qc@example.com',
+            'password' => Hash::make('QcPass123!'),
+            'is_active' => true,
+        ]);
+
+        // 1. Pre-login token on /login
+        $this->get('/login')->assertOk();
+        $preLoginToken = session()->token();
+        $this->assertNotEmpty($preLoginToken);
+
+        // 2. Login regenerates session & CSRF token
+        $this->post('/login', [
+            'login' => 'qc_admin',
+            'password' => 'QcPass123!',
+        ])->assertRedirect('/radius/sessions');
+
+        $postLoginToken = session()->token();
+        $this->assertNotEmpty($postLoginToken);
+        $this->assertNotSame($preLoginToken, $postLoginToken);
+
+        // 3. Inertia page response must share the NEW post-login CSRF token (never the stale pre-login token)
+        config()->set('database.connections.radius', ['driver' => 'sqlite', 'database' => ':memory:']);
+        \Illuminate\Support\Facades\DB::purge('radius');
+
+        $pageRes = $this->get('/radius/sessions');
+        $pageRes->assertOk();
+        $pageProps = $pageRes->viewData('page')['props'] ?? [];
+        $this->assertSame($postLoginToken, $pageProps['csrf_token'] ?? null);
+
+        // 4. Calling DELETE /radius/sessions/history with the fresh CSRF token succeeds past CSRF middleware (not 419)
+        $delRes = $this->withHeader('X-CSRF-TOKEN', $postLoginToken)
+            ->deleteJson('/radius/sessions/history');
+        $this->assertNotSame(419, $delRes->getStatusCode());
+    }
+
+    public function test_all_sensitive_radius_endpoints_require_authentication(): void
+    {
+        $getEndpoints = [
+            '/dashboard',
+            '/profile',
+            '/radius/nas',
+            '/radius/vpn',
+            '/radius/profiles',
+            '/radius/users',
+            '/radius/pppoe-users',
+            '/radius/sessions',
+            '/radius/sessions/history',
+            '/radius/backup',
+            '/radius/updates',
+        ];
+
+        foreach ($getEndpoints as $uri) {
+            $this->get($uri)->assertRedirect('/login');
+        }
+
+        $this->deleteJson('/radius/sessions/history')->assertStatus(401);
+        $this->postJson('/radius/sessions/kick', ['username' => 'x'])->assertStatus(401);
+        $this->postJson('/radius/vpn/vm/connect')->assertStatus(401);
+        $this->postJson('/radius/updates/apply')->assertStatus(401);
+        $this->post('/radius/backup/download')->assertRedirect('/login');
+    }
+
+    public function test_vpn_and_nas_pages_never_leak_passwords_or_private_keys(): void
+    {
+        $admin = User::factory()->create(['is_active' => true]);
+
+        \App\Models\Router::create([
+            'name' => 'Secret-Router',
+            'host' => '10.10.10.1',
+            'port' => 8728,
+            'username' => 'admin',
+            'password' => 'ULTRA_SECRET_MT_PASS_999',
+            'timeout' => 3,
+            'radius_secret' => 'radsec',
+            'coa_port' => 3799,
+            'service_type' => 'both',
+            'is_active' => true,
+        ]);
+
+        $hub = \App\Models\VpnHub::create([
+            'name' => 'Secret-Hub',
+            'public_host' => 'vpn.qc.local',
+            'api_port' => 8728,
+            'api_username' => 'admin',
+            'api_password' => 'ULTRA_SECRET_CHR_API_999',
+            'vm_protocol' => 'wireguard',
+            'subnet' => '10.99.0.0/24',
+            'hub_vpn_ip' => '10.99.0.1',
+            'server_vpn_ip' => '10.99.0.2',
+            'wg_interface' => 'wg-radiusops',
+            'wg_port' => 51820,
+            'ppp_profile' => 'vpn-radiusops',
+            'server_wg_private_key' => 'ULTRA_SECRET_WG_PRIV_KEY_999',
+            'server_ppp_password' => 'ULTRA_SECRET_PPP_PASS_999',
+        ]);
+
+        \App\Models\VpnPeer::create([
+            'vpn_hub_id' => $hub->id,
+            'purpose' => 'radius',
+            'name' => 'Peer-QC',
+            'protocol' => 'l2tp',
+            'vpn_ip' => '10.99.0.10',
+            'ppp_username' => 'vpn-qc',
+            'ppp_password' => 'ULTRA_SECRET_PEER_PPP_999',
+            'api_password' => 'ULTRA_SECRET_PEER_API_999',
+            'radius_secret' => 'rad-qc',
+            'service_type' => 'both',
+            'coa_port' => 3799,
+        ]);
+
+        config()->set('database.connections.radius', ['driver' => 'sqlite', 'database' => ':memory:']);
+        \Illuminate\Support\Facades\DB::purge('radius');
+
+        $nasBody = $this->actingAs($admin)->get('/radius/nas')->assertOk()->getContent();
+        $this->assertStringNotContainsString('ULTRA_SECRET_MT_PASS_999', $nasBody);
+
+        $vpnBody = $this->actingAs($admin)->get('/radius/vpn')->assertOk()->getContent();
+        $this->assertStringNotContainsString('ULTRA_SECRET_CHR_API_999', $vpnBody);
+        $this->assertStringNotContainsString('ULTRA_SECRET_WG_PRIV_KEY_999', $vpnBody);
+        $this->assertStringNotContainsString('ULTRA_SECRET_PPP_PASS_999', $vpnBody);
+        $this->assertStringNotContainsString('ULTRA_SECRET_PEER_PPP_999', $vpnBody);
+        $this->assertStringNotContainsString('ULTRA_SECRET_PEER_API_999', $vpnBody);
     }
 }

@@ -25,6 +25,7 @@ import AppSelect from '../../Components/AppSelect.vue';
 import TablePagination from '../../Components/TablePagination.vue';
 import { useConfirm } from '../../Composables/useConfirm';
 import { useTablePagination } from '../../Composables/useTablePagination';
+import { getCsrfHeaders } from '../../Utils/csrf';
 
 const { confirm: confirmDialog } = useConfirm();
 
@@ -96,9 +97,6 @@ const {
     defaultPerPage: 10,
     resetOn: [search],
 });
-
-const csrfToken = () =>
-    document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
 
 const openAddModal = () => {
     editingRouter.value = null;
@@ -181,7 +179,7 @@ const testMikrotikApi = async (r) => {
             method: 'POST',
             headers: {
                 Accept: 'application/json',
-                'X-CSRF-TOKEN': csrfToken(),
+                ...getCsrfHeaders(),
                 'X-Requested-With': 'XMLHttpRequest',
             },
             credentials: 'same-origin',

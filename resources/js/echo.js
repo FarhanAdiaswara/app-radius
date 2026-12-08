@@ -1,5 +1,6 @@
 import Echo from 'laravel-echo';
 import Pusher from 'pusher-js';
+import { getCsrfHeaders } from './Utils/csrf';
 
 let echoInstance = null;
 
@@ -32,8 +33,6 @@ export function initEcho(reverbConfig = {}) {
 
     window.Pusher = Pusher;
 
-    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
-
     echoInstance = new Echo({
         broadcaster: 'reverb',
         key,
@@ -44,9 +43,7 @@ export function initEcho(reverbConfig = {}) {
         enabledTransports: ['ws', 'wss'],
         authEndpoint: '/broadcasting/auth',
         auth: {
-            headers: {
-                'X-CSRF-TOKEN': csrfToken,
-            },
+            headers: getCsrfHeaders(),
         },
     });
 

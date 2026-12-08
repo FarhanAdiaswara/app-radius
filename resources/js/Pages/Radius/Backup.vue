@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
-import { Head, router, useForm } from '@inertiajs/vue3';
+import { Head, router, useForm, usePage } from '@inertiajs/vue3';
 import {
     AlertTriangle,
     Archive,
@@ -23,6 +23,7 @@ import {
 import AppLayout from '../../Layouts/AppLayout.vue';
 import { useConfirm } from '../../Composables/useConfirm';
 import { useToast } from '../../Composables/useToast';
+import { getCsrfHeaders, getMetaCsrfToken } from '../../Utils/csrf';
 
 const props = defineProps({
     panel: { type: Object, required: true },
@@ -35,9 +36,8 @@ const props = defineProps({
 const { confirm: confirmDialog } = useConfirm();
 const toast = useToast();
 
-const csrfToken = computed(
-    () => document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || ''
-);
+const page = usePage();
+const csrfToken = computed(() => page.props?.csrf_token || getMetaCsrfToken());
 
 // Backup download options (submitted via standard POST form so browser downloads the .json.gz binary)
 const includeRadacct = ref(true);
@@ -90,9 +90,11 @@ const handleFileSelected = async (file) => {
         const res = await fetch('/radius/backup/inspect', {
             method: 'POST',
             headers: {
-                'X-CSRF-TOKEN': csrfToken.value,
+                ...getCsrfHeaders(),
                 Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
             },
+            credentials: 'same-origin',
             body: fd,
         });
         const data = await res.json();

@@ -22,6 +22,7 @@ import {
 import AppLayout from '../../Layouts/AppLayout.vue';
 import { useConfirm } from '../../Composables/useConfirm';
 import { useToast } from '../../Composables/useToast';
+import { getCsrfHeaders } from '../../Utils/csrf';
 
 const props = defineProps({
     currentVersion: { type: String, default: '1.0.0' },
@@ -51,9 +52,6 @@ const copiedKey = ref('');
 const checkData = ref(props.checkResult);
 const liveStatus = ref({ ...props.updateStatus });
 let pollTimer = null;
-
-const csrfToken = () =>
-    document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
 
 const isUpdating = computed(() => liveStatus.value?.status === 'running');
 const hasUpdate = computed(() => Boolean(checkData.value?.has_update));
@@ -105,7 +103,7 @@ const checkUpdates = async ({ silent = false } = {}) => {
             method: 'POST',
             headers: {
                 Accept: 'application/json',
-                'X-CSRF-TOKEN': csrfToken(),
+                ...getCsrfHeaders(),
                 'X-Requested-With': 'XMLHttpRequest',
             },
             credentials: 'same-origin',
@@ -191,7 +189,7 @@ const applyUpdate = async () => {
             method: 'POST',
             headers: {
                 Accept: 'application/json',
-                'X-CSRF-TOKEN': csrfToken(),
+                ...getCsrfHeaders(),
                 'X-Requested-With': 'XMLHttpRequest',
             },
             credentials: 'same-origin',

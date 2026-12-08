@@ -1,5 +1,12 @@
 # Changelog — RadiusOps (app-radius)
 
+## [1.6.4] - 2026-12-08
+### Perbaikan & Keamanan
+- Perbaikan **CSRF token mismatch (419)** setelah login / ganti password di mode SPA Inertia pada seluruh tombol aksi berbasis `fetch()` (**Clear History**, **Hapus baris History**, **Kick User**, **Test MikroTik API**, **Connect/Disconnect VPN VM**, **Inspect & Download Backup**, **Cek/Apply Update**, dan **Realtime Echo**):
+  - Helper terpusat `resources/js/Utils/csrf.js` kini memprioritaskan cookie `XSRF-TOKEN` (`X-XSRF-TOKEN`) yang selalu diperbarui Laravel di setiap respons.
+  - Middleware `HandleInertiaRequests` membagikan `csrf_token` terbaru dan `resources/js/app.js` otomatis menyinkronkan `<meta name="csrf-token">` di setiap navigasi SPA.
+- Penambahan pengujian keamanan QC di `SecurityHardeningTest` (rotasi CSRF pasca-login, proteksi autentikasi seluruh endpoint sensitif, serta verifikasi nol kebocoran password/private key di halaman NAS & VPN Hub).
+
 ## [1.6.3] - 2026-12-07
 ### Keamanan
 - Pengetatan validasi `public_host` & `subnet` pada konfigurasi **VPN Hub CHR** (`VpnController`) dan parser JSON di `vpn-tunnel.sh` untuk mencegah injeksi baris konfigurasi WireGuard / systemd.

@@ -41,6 +41,7 @@ import TablePagination from '../../Components/TablePagination.vue';
 import { useConfirm } from '../../Composables/useConfirm';
 import { useTablePagination } from '../../Composables/useTablePagination';
 import { useToast } from '../../Composables/useToast';
+import { getCsrfHeaders } from '../../Utils/csrf';
 
 const props = defineProps({
     hub: { type: Object, default: null },
@@ -201,9 +202,6 @@ const {
 const activeNasCount = computed(() => props.peers.filter((p) => p.in_nas).length);
 const activeRemoteCount = computed(() => props.remotePeers.filter((p) => p.is_active).length);
 const activePortsCount = computed(() => props.portForwards.filter((pf) => pf.is_active).length);
-
-const csrfToken = () =>
-    document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
 
 const vmProtocolOptions = [
     { value: 'wireguard', label: 'WireGuard (Rekomendasi — CHR RouterOS v7)' },
@@ -379,7 +377,7 @@ const connectVm = async () => {
             method: 'POST',
             headers: {
                 Accept: 'application/json',
-                'X-CSRF-TOKEN': csrfToken(),
+                ...getCsrfHeaders(),
                 'X-Requested-With': 'XMLHttpRequest',
             },
             credentials: 'same-origin',
@@ -418,7 +416,7 @@ const disconnectVm = async () => {
             method: 'POST',
             headers: {
                 Accept: 'application/json',
-                'X-CSRF-TOKEN': csrfToken(),
+                ...getCsrfHeaders(),
                 'X-Requested-With': 'XMLHttpRequest',
             },
             credentials: 'same-origin',
@@ -627,7 +625,7 @@ const runAutoSyncPeerProfiles = async (peerId, silent = false) => {
             method: 'POST',
             headers: {
                 Accept: 'application/json',
-                'X-CSRF-TOKEN': csrfToken(),
+                ...getCsrfHeaders(),
                 'X-Requested-With': 'XMLHttpRequest',
             },
             credentials: 'same-origin',

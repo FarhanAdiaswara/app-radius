@@ -52,6 +52,7 @@ class HandleInertiaRequests extends Middleware
                 'error' => fn () => $request->session()->get('error'),
                 'warning' => fn () => $request->session()->get('warning'),
             ],
+            'csrf_token' => fn () => csrf_token(),
             'reverb' => $this->resolveClientReverbConfig($request),
         ];
     }

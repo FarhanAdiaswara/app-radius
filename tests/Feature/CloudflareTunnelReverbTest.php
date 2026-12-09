@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
 use Tests\TestCase;
 
 class CloudflareTunnelReverbTest extends TestCase
@@ -29,6 +31,41 @@ class CloudflareTunnelReverbTest extends TestCase
         $this->assertSame('radius.example.com', $reverb['host']);
         $this->assertSame(443, $reverb['port']);
         $this->assertSame('https', $reverb['scheme']);
+    }
+
+    public function test_login_and_logout_redirects_stay_https_even_when_caddy_overwrites_forwarded_proto_to_http(): void
+    {
+        $admin = User::factory()->create([
+            'username' => 'cfadmin',
+            'email' => 'cfadmin@example.com',
+            'password' => Hash::make('Secret123!'),
+            'is_active' => true,
+        ]);
+
+        // Simulate Cloudflare Tunnel -> local Caddy HTTP where Caddy overwrites X-Forwarded-Proto to "http"
+        // but Cloudflare's CF-Visitor header still reports {"scheme":"https"}
+        $loginRes = $this->withHeaders([
+            'X-Inertia' => 'true',
+            'X-Forwarded-Proto' => 'http',
+            'CF-Visitor' => '{"scheme":"https"}',
+            'Origin' => 'https://radius.example.com',
+        ])->post('http://radius.example.com/login', [
+            'login' => 'cfadmin',
+            'password' => 'Secret123!',
+        ]);
+
+        $loginRes->assertStatus(302);
+        $this->assertStringStartsWith('https://radius.example.com/', (string) $loginRes->headers->get('Location'));
+
+        $logoutRes = $this->actingAs($admin)->withHeaders([
+            'X-Inertia' => 'true',
+            'X-Forwarded-Proto' => 'http',
+            'CF-Visitor' => '{"scheme":"https"}',
+            'Origin' => 'https://radius.example.com',
+        ])->post('http://radius.example.com/logout');
+
+        $logoutRes->assertStatus(302);
+        $this->assertSame('https://radius.example.com/login', (string) $logoutRes->headers->get('Location'));
     }
 
     public function test_reverb_props_preserve_custom_http_port_over_lan(): void

@@ -652,6 +652,12 @@ if [[ -f /etc/caddy/Caddyfile && ! -f /etc/caddy/Caddyfile.bak.orig ]]; then
 fi
 
 cat > /etc/caddy/Caddyfile <<EOF
+{
+    servers {
+        trusted_proxies static private_ranges
+    }
+}
+
 ${CADDY_SITE_ADDR} {
     root * ${INSTALL_DIR}/public
     encode zstd gzip

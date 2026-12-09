@@ -2,6 +2,7 @@
 
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\SecurityHeaders;
+use App\Http\Middleware\TrustCloudflareScheme;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -15,6 +16,9 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        // Detect Cloudflare Tunnel (CF-Visitor) / HTTPS reverse proxies even if local Caddy overwrites X-Forwarded-Proto
+        $middleware->prepend(TrustCloudflareScheme::class);
+
         // Trust reverse proxies (Caddy, Nginx, Cloudflare Tunnel) so X-Forwarded-Proto/Host/Port work properly
         $middleware->trustProxies(
             at: env('TRUSTED_PROXIES', '*'),

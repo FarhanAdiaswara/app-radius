@@ -10,6 +10,7 @@ import {
     Power,
     Radio,
     RefreshCw,
+    RotateCcw,
     Save,
     Search,
     ShieldCheck,
@@ -191,6 +192,16 @@ const statusFilterOptions = [
     { value: 'disabled', label: 'Isolir / Nonaktif' },
 ];
 
+const hasActiveFilters = computed(() =>
+    Boolean(search.value.trim() || selectedProfile.value || selectedStatus.value !== 'all')
+);
+
+const resetFilters = () => {
+    search.value = '';
+    selectedProfile.value = '';
+    selectedStatus.value = 'all';
+};
+
 const profileFormOptions = computed(() => [
     { value: '', label: 'Pilih Profile PPPoE' },
     ...props.profiles.map((p) => {
@@ -297,6 +308,17 @@ const profileFormOptions = computed(() => [
                             trigger-class="!bg-slate-50 dark:!bg-[#1a2238]"
                         />
                     </div>
+
+                    <button
+                        v-if="hasActiveFilters"
+                        type="button"
+                        @click="resetFilters"
+                        class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 hover:bg-rose-50 dark:hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-300 hover:border-rose-200 dark:hover:border-rose-500/30 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer shrink-0"
+                        title="Reset semua filter"
+                    >
+                        <RotateCcw class="w-3.5 h-3.5" />
+                        <span>Reset Filter</span>
+                    </button>
                 </div>
 
                 <!-- Table -->

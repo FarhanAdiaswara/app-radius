@@ -16,6 +16,7 @@ import {
     QrCode,
     Receipt,
     RefreshCw,
+    RotateCcw,
     Save,
     Search,
     Send,
@@ -863,6 +864,17 @@ const {
 
 const unsyncedCount = computed(() => props.users.filter((u) => !u.synced_to_radius).length);
 
+const hasActiveFilters = computed(() =>
+    Boolean(
+        search.value.trim() ||
+        selectedProfile.value ||
+        selectedBatch.value ||
+        props.filters.search ||
+        props.filters.profile ||
+        props.filters.batch
+    )
+);
+
 const applyServerFilter = () => {
     router.get(
         '/radius/users',
@@ -873,6 +885,13 @@ const applyServerFilter = () => {
         },
         { preserveState: true, preserveScroll: true }
     );
+};
+
+const resetFilters = () => {
+    search.value = '';
+    selectedProfile.value = '';
+    selectedBatch.value = '';
+    router.get('/radius/users', {}, { preserveState: true, preserveScroll: true });
 };
 
 const openPrintSheet = ({ template = 'default', qr = true, user = null } = {}) => {
@@ -1217,6 +1236,17 @@ const genProfileOptions = computed(() => [
                                 <Trash2 class="w-3.5 h-3.5" />
                             </button>
                         </div>
+
+                        <button
+                            v-if="hasActiveFilters"
+                            type="button"
+                            @click="resetFilters"
+                            class="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 hover:bg-rose-50 dark:hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-300 hover:border-rose-200 dark:hover:border-rose-500/30 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer shrink-0"
+                            title="Reset semua filter"
+                        >
+                            <RotateCcw class="w-3.5 h-3.5" />
+                            <span>Reset Filter</span>
+                        </button>
                     </div>
 
                     <!-- Right: Global Utility Actions (CSV & Check Expired) -->

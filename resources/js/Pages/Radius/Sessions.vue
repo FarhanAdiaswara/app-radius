@@ -11,6 +11,7 @@ import {
     Power,
     Radio,
     RefreshCw,
+    RotateCcw,
     Search,
     Trash2,
     Wifi,
@@ -800,14 +801,26 @@ onBeforeUnmount(() => {
 
                 <!-- Sub-Toolbar: Search + Service Filter Tabs -->
                 <div class="px-5 py-3 border-b border-slate-100 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div class="relative w-full sm:w-72">
-                        <Search class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                        <input
-                            v-model="searchQuery"
-                            type="text"
-                            placeholder="Search username / IP / MAC..."
-                            class="w-full pl-9 pr-3 py-2 rounded-xl text-xs border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#1a2238] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#562FD6] focus:ring-2 focus:ring-[#562FD6]/20"
-                        />
+                    <div class="flex flex-wrap items-center gap-2">
+                        <div class="relative w-full sm:w-72">
+                            <Search class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                                v-model="searchQuery"
+                                type="text"
+                                placeholder="Search username / IP / MAC..."
+                                class="w-full pl-9 pr-3 py-2 rounded-xl text-xs border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#1a2238] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#562FD6] focus:ring-2 focus:ring-[#562FD6]/20"
+                            />
+                        </div>
+                        <button
+                            v-if="searchQuery.trim() || serviceFilter !== 'all'"
+                            type="button"
+                            @click="searchQuery = ''; serviceFilter = 'all'"
+                            class="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 hover:bg-rose-50 dark:hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-300 hover:border-rose-200 dark:hover:border-rose-500/30 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer shrink-0"
+                            title="Reset semua filter"
+                        >
+                            <RotateCcw class="w-3.5 h-3.5" />
+                            <span>Reset Filter</span>
+                        </button>
                     </div>
 
                     <div class="inline-flex rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200/70 dark:border-slate-800 self-start sm:self-auto">

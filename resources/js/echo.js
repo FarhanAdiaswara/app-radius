@@ -27,6 +27,13 @@ export function initEcho(reverbConfig = {}) {
         scheme = isHttps ? 'https' : 'http';
     }
 
+    // Never allow insecure ws:// on an https:// page (e.g. behind Cloudflare Tunnel or reverse proxy)
+    if (isHttps && (host === pageHost || isLoopbackHost)) {
+        host = pageHost;
+        port = pagePort;
+        scheme = 'https';
+    }
+
     if (!key) {
         return null;
     }
@@ -41,6 +48,9 @@ export function initEcho(reverbConfig = {}) {
         wssPort: port,
         forceTLS: scheme === 'https',
         enabledTransports: ['ws', 'wss'],
+        // Keep WebSocket alive under Cloudflare Tunnel's 100s idle timeout
+        activityTimeout: 30000,
+        pongTimeout: 15000,
         authEndpoint: '/broadcasting/auth',
         auth: {
             headers: getCsrfHeaders(),

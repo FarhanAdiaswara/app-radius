@@ -76,9 +76,27 @@ class HandleInertiaRequests extends Middleware
         $isRemoteRequest = ! in_array($requestHost, ['127.0.0.1', 'localhost'], true);
 
         if ($isLoopbackConfig && ($isRemoteRequest || app()->environment('production'))) {
+            $cfVisitor = strtolower((string) $request->header('CF-Visitor', ''));
+            $forwardedProto = strtolower((string) $request->header('X-Forwarded-Proto', ''));
+            $isSecure = $request->isSecure()
+                || $forwardedProto === 'https'
+                || str_contains($cfVisitor, '"https"');
+
             $host = $requestHost;
-            $port = (int) $request->getPort();
-            $scheme = $request->isSecure() ? 'https' : 'http';
+            $scheme = $isSecure ? 'https' : 'http';
+
+            $rawHostHeader = (string) ($request->header('X-Forwarded-Host') ?: $request->header('Host', ''));
+            $forwardedPort = (int) $request->header('X-Forwarded-Port', 0);
+
+            if (preg_match('/:(\d+)$/', $rawHostHeader, $matches) === 1) {
+                $port = (int) $matches[1];
+            } elseif ($forwardedPort > 0) {
+                $port = $forwardedPort;
+            } elseif ($isSecure) {
+                $port = 443;
+            } else {
+                $port = (int) $request->getPort() ?: 80;
+            }
         } else {
             $host = $configuredHost;
             $port = $configuredPort;
